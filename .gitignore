@@ -40,3 +40,9 @@ build/
 
 ### env ###
 .env
+
+### Data & Logs ###
+data/*.db
+data/*.db-*
+logs/
+*.log

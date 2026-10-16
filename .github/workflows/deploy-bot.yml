@@ -1,16 +1,30 @@
-name: Deploy Discord Bot to VPS
+name: CI/CD Pipeline - Chuong Ga Discord Bot
 
 on:
   push:
     branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
 
 jobs:
-  build-and-deploy:
+  # ========================================================
+  # Stage 1: Build JAR & Docker Image on GitHub Actions Cloud
+  # ========================================================
+  build-and-push:
+    name: Build JAR & Push Docker Image (GHCR)
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    outputs:
+      image_name: ${{ steps.repo_lower.outputs.image_name }}
 
-      - uses: actions/setup-java@v4
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 Temurin
+        uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
@@ -22,54 +36,75 @@ jobs:
       - name: Prepare jar file
         run: mv target/*-jar-with-dependencies.jar ./app.jar
 
-      - name: Copy files to VPS
-        uses: appleboy/scp-action@v0.1.4
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          port: ${{ secrets.VPS_PORT }}
-          source: "app.jar,Dockerfile"
-          target: "/opt/discord-bot"
+      - name: Convert Repository Name to Lowercase
+        id: repo_lower
+        run: |
+          IMAGE="ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE_NAME=${IMAGE}" >> $GITHUB_ENV
+          echo "image_name=${IMAGE}" >> $GITHUB_OUTPUT
 
-      - name: Docker Build and Run
-        uses: appleboy/ssh-action@v1.0.3
+      - name: Log in to GitHub Container Registry (ghcr.io)
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and Push Docker Image
+        run: |
+          docker build -t "${IMAGE_NAME}:latest" -t "${IMAGE_NAME}:${{ github.sha }}" .
+          docker push "${IMAGE_NAME}:latest"
+          docker push "${IMAGE_NAME}:${{ github.sha }}"
+
+  # ========================================================
+  # Stage 2: Deploy Container to VPS via SSH
+  # ========================================================
+  deploy:
+    name: Deploy Container to VPS
+    needs: [build-and-push]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Execute Deployment on VPS via SSH
+        uses: appleboy/ssh-action@v1.2.0
         env:
-          DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
-          GUILD_ID: ${{ secrets.GUILD_ID }}
-          WELCOME_CHANNEL_ID: ${{ secrets.WELCOME_CHANNEL_ID }}
-          ROLES_CHANNEL_ID: ${{ secrets.ROLES_CHANNEL_ID }}
-          CREATE_VOICE_CHANNEL_ID: ${{ secrets.CREATE_VOICE_CHANNEL_ID }}
-          INVITE_LINK: ${{ secrets.INVITE_LINK }}
-          REACTION_MESSAGE_ID: ${{ secrets.REACTION_MESSAGE_ID }}
-          CHICKEN_ROLE_ID: ${{ secrets.CHICKEN_ROLE_ID }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          IMAGE_NAME: ${{ needs.build-and-push.outputs.image_name }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
-          envs: DISCORD_TOKEN,GUILD_ID,WELCOME_CHANNEL_ID,ROLES_CHANNEL_ID,CREATE_VOICE_CHANNEL_ID,INVITE_LINK,REACTION_MESSAGE_ID,CHICKEN_ROLE_ID
+          envs: GITHUB_TOKEN,GITHUB_ACTOR,IMAGE_NAME
           script: |
-            cd /opt/discord-bot
-            
-            echo "DISCORD_TOKEN=$DISCORD_TOKEN" > .env
-            echo "GUILD_ID=$GUILD_ID" >> .env
-            echo "WELCOME_CHANNEL_ID=$WELCOME_CHANNEL_ID" >> .env
-            echo "ROLES_CHANNEL_ID=$ROLES_CHANNEL_ID" >> .env
-            echo "CREATE_VOICE_CHANNEL_ID=$CREATE_VOICE_CHANNEL_ID" >> .env
-            echo "INVITE_LINK=$INVITE_LINK" >> .env
-            echo "REACTION_MESSAGE_ID=$REACTION_MESSAGE_ID" >> .env
-            echo "CHICKEN_ROLE_ID=$CHICKEN_ROLE_ID" >> .env
+            set -e
+            APP_DIR="/opt/discord-bot"
+            IMAGE_NAME="${IMAGE_NAME:-ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')}"
 
-            docker stop discord-bot-container || true
-            docker rm discord-bot-container || true
-            docker build -t discord-bot-image .
+            echo "==> [1/4] Truy cap thu muc $APP_DIR..."
+            cd "$APP_DIR"
+
+            echo "==> [2/4] Dang nhap GHCR va keo Docker Image da build san ve VPS..."
+            if [ -n "$GITHUB_TOKEN" ]; then
+              echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || true
+            fi
+            docker pull "${IMAGE_NAME}:latest"
+
+            echo "==> [3/4] Khoi dong lai Discord Bot Container..."
+            docker stop discord-bot-container || true && docker rm discord-bot-container || true
+
             docker run -d \
               --name discord-bot-container \
-              --env-file .env \
-              --net=host \
-              -v /opt/discord-bot:/opt/discord-bot \
               --restart unless-stopped \
-              discord-bot-image
+              -m 450m \
+              --memory-swap 1200m \
+              --env-file "$APP_DIR/.env" \
+              -v "$APP_DIR/data:/app/data" \
+              -v "$APP_DIR/logs:/app/logs" \
+              "${IMAGE_NAME}:latest"
 
+            echo "==> [4/4] Don dep image cu de tiet kiem o cung..."
             docker image prune -f
+
+            echo "==> DEPLOY DISCORD BOT HOAN TAT! Kiem tra container:"
+            sleep 3
+            docker ps --filter "name=discord-bot-container"
+            docker logs --tail 20 discord-bot-container

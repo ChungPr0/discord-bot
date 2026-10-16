@@ -1,5 +1,6 @@
 package com.chung.bot.database;
 
+import com.chung.bot.config.Config;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -12,12 +13,17 @@ import java.util.Map;
 
 public class DatabaseManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(DatabaseManager.class);
-    private static final String DB_URL = "jdbc:sqlite:/opt/discord-bot/bot_data.db";
     private static DatabaseManager instance;
+    private final String dbUrl;
     private Connection connection;
 
     private DatabaseManager() {
-        init();
+        String dbPath = Config.get("DATABASE_PATH");
+        if (dbPath == null || dbPath.trim().isEmpty()) {
+            dbPath = "data/bot_data.db";
+        }
+        this.dbUrl = "jdbc:sqlite:" + dbPath;
+        init(dbPath);
     }
 
     public static synchronized DatabaseManager getInstance() {
@@ -27,9 +33,9 @@ public class DatabaseManager {
         return instance;
     }
 
-    private void init() {
+    private void init(String dbPath) {
         try {
-            File dbFile = new File("/opt/discord-bot/bot_data.db");
+            File dbFile = new File(dbPath);
             File parentDir = dbFile.getParentFile();
             if (parentDir != null && !parentDir.exists()) {
                 if (parentDir.mkdirs()) {
@@ -38,8 +44,8 @@ public class DatabaseManager {
             }
 
             Class.forName("org.sqlite.JDBC");
-            connection = DriverManager.getConnection(DB_URL);
-            LOGGER.info("Kết nối thành công đến database SQLite tại: {}", DB_URL);
+            connection = DriverManager.getConnection(dbUrl);
+            LOGGER.info("Kết nối thành công đến database SQLite tại: {}", dbUrl);
 
             createTables();
         } catch (Exception e) {
@@ -69,7 +75,7 @@ public class DatabaseManager {
 
     private synchronized Connection getConnection() throws SQLException {
         if (connection == null || connection.isClosed()) {
-            connection = DriverManager.getConnection(DB_URL);
+            connection = DriverManager.getConnection(dbUrl);
         }
         return connection;
     }
