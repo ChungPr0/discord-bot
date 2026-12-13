@@ -1,6 +1,6 @@
 <div align="center">
 
-# Discord Community Bot
+# Discord Bot
 
 <p>
   <img src="https://img.shields.io/badge/Version-v2.4.0-10B981?style=for-the-badge" alt="Version"/>

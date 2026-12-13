@@ -13,24 +13,21 @@ RUN mkdir -p src \
     && echo "" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src \
-       target/release/deps/discord_community_bot* \
-       target/release/deps/libdiscord_community_bot* \
-       target/release/discord-community-bot* \
-       target/release/.fingerprint/discord-community-bot-* \
-       target/release/.fingerprint/discord_community_bot-*
+    && cargo clean --release -p discord-bot \
+    && rm -rf src
 
 # Compile application source
 COPY locales ./locales
 COPY src ./src
-RUN cargo build --release --locked
+RUN touch src/lib.rs src/main.rs \
+    && cargo build --release --locked
 
 # ==============================================================================
 # Stage 2: Minimal Runtime Image
 # ==============================================================================
 FROM debian:bookworm-slim
 
-LABEL org.opencontainers.image.title="Discord Community Bot" \
+LABEL org.opencontainers.image.title="Discord Bot" \
       org.opencontainers.image.description="Lightweight multi-server Discord community and voice bot written in Rust"
 
 RUN apt-get update \
@@ -42,7 +39,7 @@ WORKDIR /app
 
 RUN mkdir -p /app/data /app/logs
 
-COPY --from=builder /build/target/release/discord-community-bot /app/discord-community-bot
+COPY --from=builder /build/target/release/discord-bot /app/discord-bot
 
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/app/discord-community-bot"]
+ENTRYPOINT ["/app/discord-bot"]

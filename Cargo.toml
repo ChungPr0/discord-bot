@@ -1,5 +1,5 @@
 [package]
-name = "discord-community-bot"
+name = "discord-bot"
 version = "2.4.0"
 edition = "2024"
 description = "Universal, ultra-lightweight Discord Community & Voice Bot written in Rust"

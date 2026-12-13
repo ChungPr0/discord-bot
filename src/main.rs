@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tracing::{error, info};
 
-use discord_community_bot::{
+use discord_bot::{
     build_discord_client,
     config::{AppConfig, LogConfig},
     infra::logging::init_logging,
@@ -17,7 +17,7 @@ async fn main() -> Result<()> {
 
     info!("==========================================================");
     info!(
-        "Starting Discord Community Bot v{} • Rust Engine",
+        "Starting Discord Bot v{} • Rust Engine",
         env!("CARGO_PKG_VERSION")
     );
     info!("==========================================================");

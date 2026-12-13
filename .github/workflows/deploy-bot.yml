@@ -129,7 +129,7 @@ jobs:
             set -eu
 
             APP_DIR="/opt/discord-bot"
-            CONTAINER_NAME="discord-bot-container"
+            CONTAINER_NAME="discord-bot"
             IMAGE_REF="${IMAGE_NAME}:latest"
 
             DOCKER_CONFIG="$(mktemp -d)"
@@ -144,8 +144,10 @@ jobs:
             docker pull "$IMAGE_REF"
 
             echo "==> [2/4] Stopping existing container (waiting for SQLite WAL checkpoint)..."
-            docker stop -t 15 "$CONTAINER_NAME" >/dev/null 2>&1 || true
-            docker rm "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            for old_name in "$CONTAINER_NAME" "discord-bot-container"; do
+              docker stop -t 15 "$old_name" >/dev/null 2>&1 || true
+              docker rm "$old_name" >/dev/null 2>&1 || true
+            done
 
             echo "==> [3/4] Starting container..."
             docker run -d \

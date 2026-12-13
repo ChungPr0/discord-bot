@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: discord-bot-container
+    container_name: discord-bot
     restart: unless-stopped
     stop_grace_period: 15s
     mem_limit: 256m
