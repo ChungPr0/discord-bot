@@ -1,8 +1,9 @@
 use serenity::all::{
     CommandInteraction, CommandOptionType, Context, CreateCommand, CreateCommandOption,
-    CreateEmbed, CreateInteractionResponseMessage, EditChannel, ResolvedValue,
+    CreateEmbed, CreateInteractionResponseMessage, EditChannel, EditInteractionResponse,
+    ResolvedValue,
 };
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::i18n;
 use crate::state::AppState;
@@ -201,13 +202,22 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
             .await;
         }
 
-        ("claim", _) => match app
-            .jtc
-            .claim_room_for_user(ctx, guild_id, vc_id, command.user.id)
-            .await
-        {
-            Ok(msg) | Err(msg) => ui_ix::reply_cmd_ephemeral(ctx, command, &msg).await,
-        },
+        ("claim", _) => {
+            if let Err(err) = command.defer_ephemeral(&ctx.http).await {
+                error!("[/voice claim] Defer failed: {err}");
+                return;
+            }
+            let msg = match app
+                .jtc
+                .claim_room_for_user(ctx, guild_id, vc_id, command.user.id)
+                .await
+            {
+                Ok(m) | Err(m) => m,
+            };
+            let _ = command
+                .edit_response(&ctx.http, EditInteractionResponse::new().content(msg))
+                .await;
+        }
 
         (action, sub_val) => {
             if room.owner_id != command.user.id {
@@ -223,104 +233,120 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
 
             match (action, sub_val) {
                 ("lock" | "unlock", _) => {
+                    if let Err(err) = command.defer_ephemeral(&ctx.http).await {
+                        error!("[/voice {action}] Defer failed: {err}");
+                        return;
+                    }
+                    let lock = app.jtc.room_lock(vc_id);
+                    let _guard = lock.lock().await;
+                    let Some(latest) = app.jtc.get_room(vc_id) else {
+                        return;
+                    };
                     let target_lock = action == "lock";
-                    if app
+                    let reply = if app
                         .jtc
                         .apply_room_visibility_and_lock(
                             ctx,
                             guild_id,
                             vc_id,
                             target_lock,
-                            room.is_hidden,
-                            room.owner_id,
+                            latest.is_hidden,
+                            latest.owner_id,
                         )
                         .await
                         .is_err()
                     {
-                        ui_ix::reply_cmd_ephemeral(
-                            ctx,
-                            command,
-                            i18n::t(lang, "cmd.voice.lock_failed"),
-                        )
-                        .await;
-                        return;
-                    }
-                    if let Some(updated) = app
-                        .jtc
-                        .update_room_state(vc_id, |s| s.is_locked = target_lock)
-                    {
-                        app.jtc
-                            .refresh_panel_message(ctx, guild_id, vc_id, &updated)
-                            .await;
-                    }
-                    let msg = if target_lock {
-                        i18n::tf(
-                            lang,
-                            "cmd.voice.locked_ok",
-                            &[("emoji", gs.emojis.get("lock"))],
-                        )
+                        i18n::t(lang, "cmd.voice.lock_failed").to_string()
                     } else {
-                        i18n::tf(
-                            lang,
-                            "cmd.voice.unlocked_ok",
-                            &[("emoji", gs.emojis.get("unlock"))],
-                        )
+                        if let Some(updated) = app
+                            .jtc
+                            .update_room_state(vc_id, |s| s.is_locked = target_lock)
+                        {
+                            app.jtc
+                                .refresh_panel_message(ctx, guild_id, vc_id, &updated)
+                                .await;
+                        }
+                        if target_lock {
+                            i18n::tf(
+                                lang,
+                                "cmd.voice.locked_ok",
+                                &[("emoji", gs.emojis.get("lock"))],
+                            )
+                        } else {
+                            i18n::tf(
+                                lang,
+                                "cmd.voice.unlocked_ok",
+                                &[("emoji", gs.emojis.get("unlock"))],
+                            )
+                        }
                     };
-                    ui_ix::reply_cmd_ephemeral(ctx, command, &msg).await;
+                    let _ = command
+                        .edit_response(&ctx.http, EditInteractionResponse::new().content(reply))
+                        .await;
                 }
 
                 ("hide" | "show", _) => {
+                    if let Err(err) = command.defer_ephemeral(&ctx.http).await {
+                        error!("[/voice {action}] Defer failed: {err}");
+                        return;
+                    }
+                    let lock = app.jtc.room_lock(vc_id);
+                    let _guard = lock.lock().await;
+                    let Some(latest) = app.jtc.get_room(vc_id) else {
+                        return;
+                    };
                     let target_hide = action == "hide";
-                    if app
+                    let reply = if app
                         .jtc
                         .apply_room_visibility_and_lock(
                             ctx,
                             guild_id,
                             vc_id,
-                            room.is_locked,
+                            latest.is_locked,
                             target_hide,
-                            room.owner_id,
+                            latest.owner_id,
                         )
                         .await
                         .is_err()
                     {
-                        ui_ix::reply_cmd_ephemeral(
-                            ctx,
-                            command,
-                            i18n::t(lang, "cmd.voice.visibility_failed"),
-                        )
-                        .await;
-                        return;
-                    }
-                    if let Some(updated) = app
-                        .jtc
-                        .update_room_state(vc_id, |s| s.is_hidden = target_hide)
-                    {
-                        app.jtc
-                            .refresh_panel_message(ctx, guild_id, vc_id, &updated)
-                            .await;
-                    }
-                    let msg = if target_hide {
-                        i18n::tf(
-                            lang,
-                            "cmd.voice.hidden_ok",
-                            &[("emoji", gs.emojis.get("hide"))],
-                        )
+                        i18n::t(lang, "cmd.voice.visibility_failed").to_string()
                     } else {
-                        i18n::tf(
-                            lang,
-                            "cmd.voice.shown_ok",
-                            &[("emoji", gs.emojis.get("show"))],
-                        )
+                        if let Some(updated) = app
+                            .jtc
+                            .update_room_state(vc_id, |s| s.is_hidden = target_hide)
+                        {
+                            app.jtc
+                                .refresh_panel_message(ctx, guild_id, vc_id, &updated)
+                                .await;
+                        }
+                        if target_hide {
+                            i18n::tf(
+                                lang,
+                                "cmd.voice.hidden_ok",
+                                &[("emoji", gs.emojis.get("hide"))],
+                            )
+                        } else {
+                            i18n::tf(
+                                lang,
+                                "cmd.voice.shown_ok",
+                                &[("emoji", gs.emojis.get("show"))],
+                            )
+                        }
                     };
-                    ui_ix::reply_cmd_ephemeral(ctx, command, &msg).await;
+                    let _ = command
+                        .edit_response(&ctx.http, EditInteractionResponse::new().content(reply))
+                        .await;
                 }
 
                 ("limit", ResolvedValue::SubCommand(sub_opts)) => {
+                    if let Err(err) = command.defer_ephemeral(&ctx.http).await {
+                        error!("[/voice limit] Defer failed: {err}");
+                        return;
+                    }
                     let limit = ui_ix::extract_int_opt(sub_opts, "count")
                         .unwrap_or(0)
                         .clamp(0, 99) as u32;
-                    match vc_id
+                    let reply = match vc_id
                         .edit(&ctx.http, EditChannel::new().user_limit(limit))
                         .await
                     {
@@ -332,7 +358,7 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                                     .refresh_panel_message(ctx, guild_id, vc_id, &updated)
                                     .await;
                             }
-                            let msg = if limit == 0 {
+                            if limit == 0 {
                                 i18n::tf(
                                     lang,
                                     "cmd.voice.limit_removed",
@@ -345,19 +371,16 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                                     "cmd.voice.limit_set",
                                     &[("emoji", gs.emojis.get("limit")), ("limit", &lim_s)],
                                 )
-                            };
-                            ui_ix::reply_cmd_ephemeral(ctx, command, &msg).await;
+                            }
                         }
                         Err(err) => {
                             warn!("[/voice limit] Failed: {err}");
-                            ui_ix::reply_cmd_ephemeral(
-                                ctx,
-                                command,
-                                i18n::t(lang, "cmd.voice.limit_failed"),
-                            )
-                            .await;
+                            i18n::t(lang, "cmd.voice.limit_failed").to_string()
                         }
-                    }
+                    };
+                    let _ = command
+                        .edit_response(&ctx.http, EditInteractionResponse::new().content(reply))
+                        .await;
                 }
 
                 ("rename", ResolvedValue::SubCommand(sub_opts)) => {
@@ -389,33 +412,29 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         return;
                     }
 
+                    if let Err(err) = command.defer_ephemeral(&ctx.http).await {
+                        error!("[/voice rename] Defer failed: {err}");
+                        return;
+                    }
+
                     let formatted = gs.format_room_name(raw_name);
-                    match vc_id
+                    let reply = match vc_id
                         .edit(&ctx.http, EditChannel::new().name(&formatted))
                         .await
                     {
-                        Ok(_) => {
-                            ui_ix::reply_cmd_ephemeral(
-                                ctx,
-                                command,
-                                &i18n::tf(
-                                    lang,
-                                    "cmd.voice.renamed_ok",
-                                    &[("emoji", gs.emojis.get("rename")), ("name", &formatted)],
-                                ),
-                            )
-                            .await;
-                        }
+                        Ok(_) => i18n::tf(
+                            lang,
+                            "cmd.voice.renamed_ok",
+                            &[("emoji", gs.emojis.get("rename")), ("name", &formatted)],
+                        ),
                         Err(err) => {
                             warn!("[/voice rename] Failed: {err}");
-                            ui_ix::reply_cmd_ephemeral(
-                                ctx,
-                                command,
-                                i18n::t(lang, "cmd.voice.rename_failed"),
-                            )
-                            .await;
+                            i18n::t(lang, "cmd.voice.rename_failed").to_string()
                         }
-                    }
+                    };
+                    let _ = command
+                        .edit_response(&ctx.http, EditInteractionResponse::new().content(reply))
+                        .await;
                 }
 
                 _ => {}

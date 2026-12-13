@@ -103,9 +103,6 @@ impl JoinToCreateService {
             .color(color)
             .footer(render::footer(&server_name));
 
-        if let Some(url) = owner_avatar {
-            embed = embed.thumbnail(url);
-        }
         if let Some(ref img) = tpl.image_url
             && (img.starts_with("http://") || img.starts_with("https://"))
         {
@@ -115,6 +112,8 @@ impl JoinToCreateService {
         (content, embed)
     }
 
+    /// Uses a balanced 3-row layout (3 + 3 + 2) so buttons never wrap into orphan rows
+    /// inside Discord's narrow Voice Text Chat panel or mobile clients.
     pub(super) fn build_panel_components(
         gs: &GuildSettings,
         state: &RoomState,
@@ -130,7 +129,7 @@ impl JoinToCreateService {
             )
         } else {
             render::button_with_emoji(
-                CreateButton::new("jtc:toggle_lock").style(ButtonStyle::Danger),
+                CreateButton::new("jtc:toggle_lock").style(ButtonStyle::Secondary),
                 em.get("lock"),
                 i18n::t(lang, "services.jtc.btn_lock"),
             )
@@ -151,13 +150,13 @@ impl JoinToCreateService {
         };
 
         let rename_btn = render::button_with_emoji(
-            CreateButton::new("jtc:rename").style(ButtonStyle::Primary),
+            CreateButton::new("jtc:rename").style(ButtonStyle::Secondary),
             em.get("rename"),
             i18n::t(lang, "services.jtc.btn_rename"),
         );
 
         let limit_btn = render::button_with_emoji(
-            CreateButton::new("jtc:limit").style(ButtonStyle::Primary),
+            CreateButton::new("jtc:limit").style(ButtonStyle::Secondary),
             em.get("limit"),
             i18n::t(lang, "services.jtc.btn_limit"),
         );
@@ -187,8 +186,9 @@ impl JoinToCreateService {
         );
 
         vec![
-            CreateActionRow::Buttons(vec![lock_btn, hide_btn, rename_btn, limit_btn]),
-            CreateActionRow::Buttons(vec![permit_btn, kick_btn, transfer_btn, claim_btn]),
+            CreateActionRow::Buttons(vec![lock_btn, hide_btn, rename_btn]),
+            CreateActionRow::Buttons(vec![limit_btn, permit_btn, kick_btn]),
+            CreateActionRow::Buttons(vec![transfer_btn, claim_btn]),
         ]
     }
 
@@ -234,6 +234,14 @@ impl JoinToCreateService {
                 .map(|m| (m.display_name().to_string(), Some(m.face())))
         }) {
             return cached;
+        }
+
+        if let Some(cached_user) = ctx.cache.user(user_id) {
+            let name = cached_user
+                .global_name
+                .clone()
+                .unwrap_or_else(|| cached_user.name.clone());
+            return (name, Some(cached_user.face()));
         }
 
         match guild_id.member(&ctx.http, user_id).await {

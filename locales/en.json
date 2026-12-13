@@ -337,7 +337,7 @@
     },
     "jtc": {
       "title": "Room Controls • {owner_name}",
-      "description": "• Owner: {owner}\n• Access: {lock_state}\n• Visibility: {hide_state}\n• Limit: {limit_state}\n• Created: {created}"
+      "description": "> **Owner:** {owner} · **Limit:** {limit_state}\n> **Access:** {lock_state} · **Visibility:** {hide_state}\n> **Created:** {created}"
     }
   }
 }

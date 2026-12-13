@@ -235,21 +235,6 @@ impl JoinToCreateService {
         self.persist_room(new_channel.id, &state);
         info!("[JTC] Created room '{}' for {}", room_name, display_name);
 
-        if let Err(err) = guild_id
-            .move_member(&ctx.http, user_id, new_channel.id)
-            .await
-        {
-            warn!("[JTC] Could not move {display_name} into new room: {err}");
-            if self
-                .human_members_in_channel(ctx, guild_id, new_channel.id)
-                .is_empty()
-            {
-                self.forget_room(new_channel.id);
-                let _ = new_channel.id.delete(&ctx.http).await;
-            }
-            return;
-        }
-
         let (content, embed) = self.build_panel_embed(ctx, guild_id, gs, &state).await;
         let components = Self::build_panel_components(gs, &state);
 
@@ -258,10 +243,26 @@ impl JoinToCreateService {
             msg_builder = msg_builder.content(content);
         }
 
-        if let Ok(panel_msg) = new_channel.id.send_message(&ctx.http, msg_builder).await {
+        let (move_res, panel_res) = tokio::join!(
+            guild_id.move_member(&ctx.http, user_id, new_channel.id),
+            new_channel.id.send_message(&ctx.http, msg_builder),
+        );
+
+        if let Ok(panel_msg) = panel_res {
             state.panel_message_id = Some(panel_msg.id);
             self.rooms.insert(new_channel.id, state.clone());
             self.persist_room(new_channel.id, &state);
+        }
+
+        if let Err(err) = move_res {
+            warn!("[JTC] Could not move {display_name} into new room: {err}");
+            if self
+                .human_members_in_channel(ctx, guild_id, new_channel.id)
+                .is_empty()
+            {
+                self.forget_room(new_channel.id);
+                let _ = new_channel.id.delete(&ctx.http).await;
+            }
         }
     }
 
@@ -313,17 +314,13 @@ impl JoinToCreateService {
         self.rooms.insert(channel_id, state.clone());
         self.persist_room(channel_id, &state);
 
-        let _ = channel_id
-            .create_permission(&ctx.http, Self::owner_permission_overwrite(new_owner))
-            .await;
-        if old_owner != new_owner {
-            let _ = channel_id
-                .delete_permission(&ctx.http, PermissionOverwriteType::Member(old_owner))
-                .await;
+        let (perm_res, _) = tokio::join!(
+            self.swap_owner_overwrites(ctx, guild_id, channel_id, old_owner, new_owner),
+            self.refresh_panel_message(ctx, guild_id, channel_id, &state),
+        );
+        if let Err(err) = perm_res {
+            warn!("[JTC] Failed swapping owner overwrites for {channel_id}: {err:#}");
         }
-
-        self.refresh_panel_message(ctx, guild_id, channel_id, &state)
-            .await;
 
         if announce_auto {
             let gs = self.settings.get(guild_id);

@@ -272,7 +272,7 @@
       "btn_limit": "Giới hạn",
       "btn_permit": "Cấp quyền",
       "btn_kick": "Đuổi",
-      "btn_transfer": "Chuyển quyền",
+      "btn_transfer": "Chuyển chủ",
       "btn_claim": "Nhận phòng",
       "room_gone": "Phòng voice này không còn tồn tại hoặc bạn đã rời khỏi phòng.",
       "state_not_found": "Không tìm thấy trạng thái phòng.",
@@ -337,7 +337,7 @@
     },
     "jtc": {
       "title": "Điều khiển phòng • {owner_name}",
-      "description": "• Chủ phòng: {owner}\n• Trạng thái: {lock_state}\n• Hiển thị: {hide_state}\n• Giới hạn: {limit_state}\n• Tạo lúc: {created}"
+      "description": "> **Chủ phòng:** {owner} · **Giới hạn:** {limit_state}\n> **Trạng thái:** {lock_state} · **Hiển thị:** {hide_state}\n> **Tạo lúc:** {created}"
     }
   }
 }

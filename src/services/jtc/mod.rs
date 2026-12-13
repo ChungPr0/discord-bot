@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use dashmap::{DashMap, DashSet};
 use serenity::all::{ChannelId, Context, GuildId, MessageId, UserId};
+use tokio::sync::Mutex as AsyncMutex;
 use tracing::{error, info};
 
 use crate::domain::SavedRoleOverwrite;
@@ -43,6 +44,7 @@ pub struct JoinToCreateService {
     pub(super) settings: Arc<SettingsStore>,
     pub(super) db: Arc<Database>,
     pub(super) rooms: DashMap<ChannelId, RoomState>,
+    pub(super) room_locks: DashMap<ChannelId, Arc<AsyncMutex<()>>>,
     pub(super) creating_users: Arc<DashSet<UserId>>,
     pub(super) rename_history: DashMap<ChannelId, Vec<Instant>>,
     pub(super) cleaned_guilds: DashSet<GuildId>,
@@ -85,10 +87,20 @@ impl JoinToCreateService {
             settings,
             db,
             rooms,
+            room_locks: DashMap::new(),
             creating_users: Arc::new(DashSet::new()),
             rename_history: DashMap::new(),
             cleaned_guilds: DashSet::new(),
         }
+    }
+
+    pub fn room_lock(&self, channel_id: ChannelId) -> Arc<AsyncMutex<()>> {
+        Arc::clone(
+            self.room_locks
+                .entry(channel_id)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .value(),
+        )
     }
 
     pub fn active_room_count(&self) -> usize {
@@ -190,6 +202,7 @@ impl JoinToCreateService {
 
     pub(super) fn forget_room(&self, channel_id: ChannelId) {
         self.rooms.remove(&channel_id);
+        self.room_locks.remove(&channel_id);
         self.rename_history.remove(&channel_id);
         if let Err(err) = self.db.delete_temp_channel(channel_id.get()) {
             error!("[JTC] Failed removing room {channel_id} from SQLite: {err:#}");
