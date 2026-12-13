@@ -76,6 +76,15 @@ pub fn definition() -> CreateCommand {
     .add_sub_option(
         CreateCommandOption::new(
             CommandOptionType::String,
+            "button_label",
+            i18n::en("cmd.roles.opt_add_button_label"),
+        )
+        .description_localized("vi", i18n::vi("cmd.roles.opt_add_button_label"))
+        .max_length(75),
+    )
+    .add_sub_option(
+        CreateCommandOption::new(
+            CommandOptionType::String,
             "message_id",
             i18n::en("cmd.roles.opt_add_message_id"),
         )
@@ -259,6 +268,11 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 .filter(|s| !s.is_empty())
                 .map(String::from);
 
+            let button_label = ui_ix::extract_str_opt(sub_opts, "button_label")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+
             let explicit_channel = ui_ix::extract_channel_opt(sub_opts, "channel");
 
             let (target_msg_id, target_channel) =
@@ -341,7 +355,12 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         && b.role_id == role_id.get()
                         && b.emoji == resolved_emoji
                 }) {
-                    existing.label = label.clone();
+                    if label.is_some() {
+                        existing.label = label.clone();
+                    }
+                    if button_label.is_some() {
+                        existing.button_label = button_label.clone();
+                    }
                     existing.channel_id = Some(target_channel.get());
                 } else {
                     s.role_bindings.push(RoleBinding {
@@ -350,6 +369,7 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         emoji: resolved_emoji.clone(),
                         role_id: role_id.get(),
                         label: label.clone(),
+                        button_label: button_label.clone(),
                     });
                 }
             }) {

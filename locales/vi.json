@@ -123,6 +123,7 @@
       "opt_add_role": "Role sẽ cấp khi thành viên chọn emoji này",
       "opt_add_emoji": "Emoji chuẩn, emoji server hoặc tên khóa từ /emoji list",
       "opt_add_label": "Mô tả ngắn hiển thị cạnh role",
+      "opt_add_button_label": "Chữ hiển thị trên nút bấm, mặc định là Nhận @Role",
       "opt_add_message_id": "ID tin nhắn đích, bỏ trống sẽ dùng bảng /roles panel mới nhất",
       "opt_add_channel": "Kênh chứa tin nhắn đích",
       "sub_remove": "Gỡ một role hoặc emoji khỏi bảng",
@@ -252,6 +253,7 @@
     },
     "roles": {
       "empty_list": "Chưa có role nào được gắn. Chạy `/roles add` để thêm lựa chọn role.",
+      "default_button": "Nhận @{role}",
       "panel_no_roles": "Bảng này chưa có role nào. Hãy tạo bảng mới bằng `/roles panel`.",
       "removed_role": "Đã gỡ role <@&{role_id}>.",
       "added_role": "{emoji} Đã cấp role <@&{role_id}>.",

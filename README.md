@@ -59,7 +59,7 @@
 | Command | Permission | Description |
 | :--- | :--- | :--- |
 | `/roles panel [channel] [mode]` | Manage Roles | Post a role panel using `reactions` or `buttons` |
-| `/roles add <role> <emoji> [label] [message_id] [channel]` | Manage Roles | Bind an emoji to a role on a panel or message |
+| `/roles add <role> <emoji> [label] [button_label] [message_id] [channel]` | Manage Roles | Bind an emoji to a role on a panel or message |
 | `/roles remove [role] [emoji] [message_id]` | Manage Roles | Remove a role or emoji binding |
 | `/roles list` | Manage Roles | List all active emoji-to-role bindings |
 | `/roles clear [message_id]` | Manage Roles | Clear bindings on one message or the entire server |

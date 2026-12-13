@@ -124,7 +124,7 @@ pub fn build_roles_card(
 
     let components = match mode {
         PanelMode::Reactions => Vec::new(),
-        PanelMode::Buttons => build_role_buttons(&bindings, role_names),
+        PanelMode::Buttons => build_role_buttons(&bindings, role_names, lang),
     };
 
     RenderedCard {
@@ -154,6 +154,7 @@ fn format_role_list(bindings: &[&RoleBinding], lang: Language) -> String {
 fn build_role_buttons(
     bindings: &[&RoleBinding],
     role_names: &HashMap<u64, String>,
+    lang: Language,
 ) -> Vec<CreateActionRow> {
     if bindings.is_empty() {
         return Vec::new();
@@ -169,13 +170,26 @@ fn build_role_buttons(
         }
         seen_roles.push(b.role_id);
 
-        let label = b
-            .label
+        let button_text = match b
+            .button_label
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| role_names.get(&b.role_id).map(String::as_str))
-            .unwrap_or("Role");
-        let short_label: String = label.chars().take(75).collect();
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(custom) => custom.to_string(),
+            None => {
+                let role_name = role_names
+                    .get(&b.role_id)
+                    .map(String::as_str)
+                    .unwrap_or("Role");
+                i18n::tf(
+                    lang,
+                    "services.roles.default_button",
+                    &[("role", role_name)],
+                )
+            }
+        };
+        let short_label: String = button_text.chars().take(75).collect();
 
         let btn = render::button_with_emoji(
             CreateButton::new(format!("roles:toggle:{}", b.role_id)).style(ButtonStyle::Secondary),

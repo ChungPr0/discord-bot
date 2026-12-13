@@ -59,7 +59,7 @@
 | Lệnh | Quyền hạn | Mô tả |
 | :--- | :--- | :--- |
 | `/roles panel [channel] [mode]` | Manage Roles | Tạo bảng chọn role dạng `reactions` hoặc `buttons` |
-| `/roles add <role> <emoji> [label] [message_id] [channel]` | Manage Roles | Gắn emoji với role vào bảng hoặc tin nhắn bất kỳ |
+| `/roles add <role> <emoji> [label] [button_label] [message_id] [channel]` | Manage Roles | Gắn emoji với role vào bảng hoặc tin nhắn bất kỳ |
 | `/roles remove [role] [emoji] [message_id]` | Manage Roles | Gỡ role hoặc emoji khỏi bảng |
 | `/roles list` | Manage Roles | Xem tất cả liên kết emoji và role đang hoạt động |
 | `/roles clear [message_id]` | Manage Roles | Xóa liên kết role của một tin nhắn hoặc toàn server |

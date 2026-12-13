@@ -123,6 +123,7 @@
       "opt_add_role": "Role to grant when members pick this emoji",
       "opt_add_emoji": "Emoji character, custom server emoji, or named key from /emoji list",
       "opt_add_label": "Optional short description shown next to the role",
+      "opt_add_button_label": "Custom text on the toggle button, defaults to Get @Role",
       "opt_add_message_id": "Target message ID, defaults to the latest /roles panel if omitted",
       "opt_add_channel": "Channel containing the target message",
       "sub_remove": "Remove a role or emoji option from a message or panel",
@@ -252,6 +253,7 @@
     },
     "roles": {
       "empty_list": "No roles attached yet. Run `/roles add` to add emoji role options.",
+      "default_button": "Get @{role}",
       "panel_no_roles": "This panel has no roles configured. Create an updated panel with `/roles panel`.",
       "removed_role": "Removed role <@&{role_id}>.",
       "added_role": "{emoji} Added role <@&{role_id}>.",

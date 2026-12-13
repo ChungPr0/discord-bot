@@ -8,6 +8,7 @@ pub struct RoleBinding {
     pub emoji: String,
     pub role_id: u64,
     pub label: Option<String>,
+    pub button_label: Option<String>,
 }
 
 impl Default for RoleBinding {
@@ -18,6 +19,7 @@ impl Default for RoleBinding {
             emoji: "✅".to_string(),
             role_id: 0,
             label: None,
+            button_label: None,
         }
     }
 }
