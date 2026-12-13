@@ -1,0 +1,26 @@
+services:
+  discord-bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: discord-bot-container
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 256m
+    memswap_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+    volumes:
+      - type: bind
+        source: ./.env
+        target: /app/.env
+        read_only: true
+      - ./data:/app/data
+      - ./logs:/app/logs

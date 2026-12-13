@@ -1,0 +1,23 @@
+# Build artifacts
+target/
+
+# Version control & CI
+.git/
+.github/
+
+# Editor settings
+.idea/
+.vscode/
+
+# Documentation & container files
+README*.md
+Dockerfile*
+docker-compose*.yml
+
+# Runtime configuration, data & logs
+.env
+data/
+logs/
+*.log
+*.db
+*.db-*
