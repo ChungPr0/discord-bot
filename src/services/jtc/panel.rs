@@ -1,7 +1,10 @@
+use std::sync::Arc;
+
 use serenity::all::{
     ButtonStyle, ChannelId, Context, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedAuthor,
     EditMessage, GuildId, UserId,
 };
+use tokio::task::JoinSet;
 
 use super::{JoinToCreateService, RoomState};
 use crate::domain::GuildSettings;
@@ -258,13 +261,42 @@ impl JoinToCreateService {
         let active: Vec<(ChannelId, RoomState)> = self
             .rooms
             .iter()
-            .filter(|r| r.value().guild_id == guild_id)
+            .filter(|r| r.value().guild_id == guild_id && r.value().panel_message_id.is_some())
             .map(|r| (*r.key(), r.value().clone()))
             .collect();
 
-        for (cid, state) in active {
-            self.refresh_panel_message(ctx, guild_id, cid, &state).await;
+        if active.is_empty() {
+            return;
         }
+
+        let gs = self.settings.get(guild_id);
+        let mut tasks = JoinSet::new();
+
+        for (cid, state) in active {
+            let Some(panel_msg_id) = state.panel_message_id else {
+                continue;
+            };
+            let (_, embed) = match self.resolve_user_profile_cached(ctx, guild_id, state.owner_id) {
+                Some((owner_name, owner_avatar)) => self.build_panel_embed_with_profile(
+                    ctx,
+                    guild_id,
+                    &gs,
+                    &state,
+                    &owner_name,
+                    owner_avatar.as_deref(),
+                ),
+                None => self.build_panel_embed(ctx, guild_id, &gs, &state).await,
+            };
+            let components = Self::build_panel_components(&gs, &state);
+            let edit = EditMessage::new().embed(embed).components(components);
+            let http = Arc::clone(&ctx.http);
+
+            tasks.spawn(async move {
+                let _ = cid.edit_message(&http, panel_msg_id, edit).await;
+            });
+        }
+
+        while tasks.join_next().await.is_some() {}
     }
 
     pub(super) fn resolve_user_profile_cached(

@@ -180,19 +180,20 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
 
             match res {
                 Ok(_) => {
-                    if EmojiRegistry::is_builtin(&key) {
-                        app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
-                    }
-                    ui_ix::reply_cmd_ephemeral(
-                        ctx,
-                        command,
-                        &i18n::tf(
-                            lang,
-                            "cmd.emoji.saved",
-                            &[("emoji", trimmed_emoji), ("key", &key)],
-                        ),
-                    )
-                    .await;
+                    let reply = i18n::tf(
+                        lang,
+                        "cmd.emoji.saved",
+                        &[("emoji", trimmed_emoji), ("key", &key)],
+                    );
+                    let refresh_fut = async {
+                        if EmojiRegistry::is_builtin(&key) {
+                            app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
+                        }
+                    };
+                    tokio::join!(
+                        refresh_fut,
+                        ui_ix::reply_cmd_ephemeral(ctx, command, &reply),
+                    );
                 }
                 Err(err) => {
                     let err_s = err.to_string();
@@ -231,13 +232,11 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                     .await;
                 }
                 (Ok(_), Some(false)) => {
-                    app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
-                    ui_ix::reply_cmd_ephemeral(
-                        ctx,
-                        command,
-                        &i18n::tf(lang, "cmd.emoji.restored_builtin", &[("key", &key)]),
-                    )
-                    .await;
+                    let reply = i18n::tf(lang, "cmd.emoji.restored_builtin", &[("key", &key)]);
+                    tokio::join!(
+                        app.jtc.refresh_all_guild_panels(ctx, guild_id),
+                        ui_ix::reply_cmd_ephemeral(ctx, command, &reply),
+                    );
                 }
                 (Ok(_), None) => {
                     ui_ix::reply_cmd_ephemeral(
@@ -265,9 +264,14 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
             });
             match res {
                 Ok(_) => {
-                    app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
-                    ui_ix::reply_cmd_ephemeral(ctx, command, i18n::t(lang, "cmd.emoji.reset_done"))
-                        .await;
+                    tokio::join!(
+                        app.jtc.refresh_all_guild_panels(ctx, guild_id),
+                        ui_ix::reply_cmd_ephemeral(
+                            ctx,
+                            command,
+                            i18n::t(lang, "cmd.emoji.reset_done")
+                        ),
+                    );
                 }
                 Err(err) => {
                     let err_s = err.to_string();

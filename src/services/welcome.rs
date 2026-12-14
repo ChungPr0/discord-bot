@@ -232,25 +232,33 @@ pub fn build_boost_card(
     }
 }
 
+fn template_uses_invite_vars(settings: &GuildSettings) -> bool {
+    let tpl = &settings.templates.welcome;
+    [&tpl.content, &tpl.title, &tpl.description]
+        .iter()
+        .any(|s| s.contains("{inviter") || s.contains("{invite_"))
+}
+
 pub async fn handle_member_join(
     ctx: &Context,
     store: &SettingsStore,
     invites: &InviteTracker,
     new_member: &Member,
 ) {
-    let invite_info = if new_member.user.bot {
-        ResolvedJoinInvite {
-            inviter_mention: "OAuth2 Integration".to_string(),
-            inviter_name: "OAuth2".to_string(),
-            code: "oauth2".to_string(),
-            uses: 0,
-        }
-    } else {
-        invites.resolve_member_join(ctx, new_member.guild_id).await
-    };
-
     let settings = store.get(new_member.guild_id);
     let user = &new_member.user;
+
+    let should_send_dm = settings.welcome_dm_enabled && !user.bot;
+    let welcome_ch = if settings.welcome_enabled {
+        settings.welcome_channel()
+    } else {
+        None
+    };
+
+    if !should_send_dm && welcome_ch.is_none() {
+        return;
+    }
+
     let display_name = new_member.display_name().to_string();
     let avatar_url = new_member.face();
     let created_unix = user.created_at().unix_timestamp();
@@ -261,7 +269,10 @@ pub async fn handle_member_join(
         .map(|g| (g.name.clone(), g.icon_url(), g.member_count))
         .unwrap_or_else(|| ("Server".to_string(), None, 1));
 
-    if settings.welcome_dm_enabled && !user.bot {
+    let dm_fut = async {
+        if !should_send_dm {
+            return;
+        }
         let dm_card = build_welcome_dm_card(
             &settings,
             new_member.guild_id,
@@ -277,38 +288,52 @@ pub async fn handle_member_join(
             Ok(_) => info!("[Welcome] Sent onboarding DM to {}", user.name),
             Err(_) => warn!("[Welcome] Could not send DM to {}", user.name),
         }
-    }
-
-    if !settings.welcome_enabled {
-        return;
-    }
-    let Some(welcome_ch) = settings.welcome_channel() else {
-        return;
     };
 
-    let card = build_welcome_card(
-        &settings,
-        &MemberWelcomeData {
-            guild_id: new_member.guild_id,
-            server_name: &server_name,
-            member_count,
-            user_id: user.id.get(),
-            display_name: &display_name,
-            avatar_url: &avatar_url,
-            created_unix,
-            invite_info: &invite_info,
-        },
-    );
+    let channel_fut = async {
+        let Some(welcome_ch) = welcome_ch else {
+            return;
+        };
 
-    if let Err(err) = welcome_ch
-        .send_message(&ctx.http, card.into_create_message())
-        .await
-    {
-        error!(
-            "[Welcome] Failed sending welcome card for {}: {err}",
-            user.name
+        let invite_info = if user.bot {
+            ResolvedJoinInvite {
+                inviter_mention: "OAuth2 Integration".to_string(),
+                inviter_name: "OAuth2".to_string(),
+                code: "oauth2".to_string(),
+                uses: 0,
+            }
+        } else if template_uses_invite_vars(&settings) {
+            invites.resolve_member_join(ctx, new_member.guild_id).await
+        } else {
+            ResolvedJoinInvite::default()
+        };
+
+        let card = build_welcome_card(
+            &settings,
+            &MemberWelcomeData {
+                guild_id: new_member.guild_id,
+                server_name: &server_name,
+                member_count,
+                user_id: user.id.get(),
+                display_name: &display_name,
+                avatar_url: &avatar_url,
+                created_unix,
+                invite_info: &invite_info,
+            },
         );
-    }
+
+        if let Err(err) = welcome_ch
+            .send_message(&ctx.http, card.into_create_message())
+            .await
+        {
+            error!(
+                "[Welcome] Failed sending welcome card for {}: {err}",
+                user.name
+            );
+        }
+    };
+
+    tokio::join!(dm_fut, channel_fut);
 }
 
 pub async fn handle_member_remove(

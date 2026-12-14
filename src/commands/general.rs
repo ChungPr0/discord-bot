@@ -280,14 +280,38 @@ pub async fn cmd_userinfo(ctx: &Context, command: &CommandInteraction, state: &A
 
     let guild_id = command.guild_id;
     let server_name = ui_ix::guild_name_from_cache(ctx, guild_id);
-    let member_opt = match guild_id {
-        Some(gid) => gid.member(&ctx.http, target_user.id).await.ok(),
-        None => None,
+
+    // Resolve member profile from interaction payload or Serenity cache first
+    // (0 extra REST calls); only fall back to HTTP if all local sources miss.
+    let mut member_opt = if target_user.id == command.user.id {
+        command.member.as_deref().cloned()
+    } else {
+        None
     };
+    if member_opt.is_none()
+        && let Some(gid) = guild_id
+    {
+        member_opt = ctx
+            .cache
+            .guild(gid)
+            .and_then(|g| g.members.get(&target_user.id).cloned());
+    }
+    let resolved_partial = if member_opt.is_none() {
+        command.data.resolved.members.get(&target_user.id)
+    } else {
+        None
+    };
+    if member_opt.is_none()
+        && resolved_partial.is_none()
+        && let Some(gid) = guild_id
+    {
+        member_opt = gid.member(&ctx.http, target_user.id).await.ok();
+    }
 
     let display_name = member_opt
         .as_ref()
         .map(|m| m.display_name().to_string())
+        .or_else(|| resolved_partial.and_then(|pm| pm.nick.clone()))
         .or_else(|| target_user.global_name.clone())
         .unwrap_or_else(|| target_user.name.clone());
 
@@ -298,15 +322,19 @@ pub async fn cmd_userinfo(ctx: &Context, command: &CommandInteraction, state: &A
 
     let created_unix = target_user.created_at().unix_timestamp();
 
-    let joined_text = member_opt
+    let joined_at = member_opt
         .as_ref()
         .and_then(|m| m.joined_at)
+        .or_else(|| resolved_partial.and_then(|pm| pm.joined_at));
+    let joined_text = joined_at
         .map(|ts| format!("<t:{}:D>", ts.unix_timestamp()))
         .unwrap_or_else(|| i18n::t(lang, "common.unknown").to_string());
 
-    let boost_text = member_opt
+    let premium_since = member_opt
         .as_ref()
         .and_then(|m| m.premium_since)
+        .or_else(|| resolved_partial.and_then(|pm| pm.premium_since));
+    let boost_text = premium_since
         .map(|ts| {
             let ts_s = ts.unix_timestamp().to_string();
             i18n::tf(lang, "cmd.userinfo.boosting_since", &[("ts", &ts_s)])
@@ -327,13 +355,16 @@ pub async fn cmd_userinfo(ctx: &Context, command: &CommandInteraction, state: &A
         })
         .unwrap_or_else(|| i18n::t(lang, "cmd.userinfo.not_in_voice").to_string());
 
-    let roles_text = member_opt
+    let roles_slice = member_opt
         .as_ref()
-        .map(|m| {
-            if m.roles.is_empty() {
+        .map(|m| m.roles.as_slice())
+        .or_else(|| resolved_partial.map(|pm| pm.roles.as_slice()));
+    let roles_text = roles_slice
+        .map(|roles| {
+            if roles.is_empty() {
                 i18n::t(lang, "common.none").to_string()
             } else {
-                m.roles
+                roles
                     .iter()
                     .take(15)
                     .map(|rid| format!("<@&{}>", rid.get()))

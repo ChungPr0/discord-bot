@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serenity::all::{
     ChannelId, ComponentInteraction, ComponentInteractionDataKind, Context, CreateActionRow,
     CreateInputText, CreateInteractionResponse, CreateInteractionResponseFollowup,
@@ -5,6 +7,7 @@ use serenity::all::{
     CreateSelectMenuOption, EditChannel, EditInteractionResponse, GuildId, InputTextStyle,
     ModalInteraction, PermissionOverwrite, PermissionOverwriteType, Permissions, UserId,
 };
+use tokio::task::JoinSet;
 use tracing::{error, warn};
 
 use super::{JoinToCreateService, RoomState};
@@ -202,45 +205,84 @@ impl JoinToCreateService {
             }
 
             (ComponentInteractionDataKind::UserSelect { values }, "jtc:permit_select") => {
-                if let Err(err) = interaction.defer(&ctx.http).await {
-                    error!("[JTC] Failed deferring permit select: {err}");
-                    return;
-                }
-
                 let targets: Vec<UserId> = values
                     .iter()
                     .copied()
                     .filter(|&uid| uid != user_id)
                     .collect();
 
-                let reply_text = if targets.is_empty() {
-                    i18n::t(lang, "services.jtc.permit_none").to_string()
-                } else {
-                    let lock = self.room_lock(room_channel_id);
-                    let _guard = lock.lock().await;
-                    match self
-                        .grant_members_access(ctx, guild_id, room_channel_id, &targets)
-                        .await
-                    {
-                        Ok(_) => {
-                            let members = targets
-                                .iter()
-                                .map(|id| format!("<@{}>", id.get()))
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            i18n::tf(
-                                lang,
-                                "services.jtc.permit_granted",
-                                &[("emoji", gs.emojis.get("permit")), ("members", &members)],
-                            )
-                        }
-                        Err(err) => {
-                            error!("[JTC] Failed granting access in {room_channel_id}: {err:#}");
-                            i18n::t(lang, "services.jtc.permit_none").to_string()
+                if targets.is_empty() {
+                    let _ = interaction
+                        .create_response(
+                            &ctx.http,
+                            CreateInteractionResponse::UpdateMessage(
+                                CreateInteractionResponseMessage::new()
+                                    .content(i18n::t(lang, "services.jtc.permit_none"))
+                                    .components(vec![]),
+                            ),
+                        )
+                        .await;
+                    return;
+                }
+
+                let members = targets
+                    .iter()
+                    .map(|id| format!("<@{}>", id.get()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let success_text = i18n::tf(
+                    lang,
+                    "services.jtc.permit_granted",
+                    &[("emoji", gs.emojis.get("permit")), ("members", &members)],
+                );
+
+                let lock = self.room_lock(room_channel_id);
+                if let Ok(_guard) = lock.try_lock() {
+                    let (grant_res, ui_res) = tokio::join!(
+                        self.grant_members_access(ctx, guild_id, room_channel_id, &targets),
+                        interaction.create_response(
+                            &ctx.http,
+                            CreateInteractionResponse::UpdateMessage(
+                                CreateInteractionResponseMessage::new()
+                                    .content(&success_text)
+                                    .components(vec![]),
+                            ),
+                        ),
+                    );
+                    if let Err(err) = grant_res {
+                        error!("[JTC] Failed granting access in {room_channel_id}: {err:#}");
+                        let fail_text = i18n::t(lang, "services.jtc.permit_none");
+                        if ui_res.is_ok() {
+                            let _ = interaction
+                                .edit_response(
+                                    &ctx.http,
+                                    EditInteractionResponse::new()
+                                        .content(fail_text)
+                                        .components(vec![]),
+                                )
+                                .await;
+                        } else {
+                            ui_ix::reply_component_ephemeral(ctx, interaction, fail_text).await;
                         }
                     }
-                };
+                    return;
+                }
 
+                if let Err(err) = interaction.defer(&ctx.http).await {
+                    error!("[JTC] Failed deferring permit select: {err}");
+                    return;
+                }
+                let _guard = lock.lock().await;
+                let reply_text = match self
+                    .grant_members_access(ctx, guild_id, room_channel_id, &targets)
+                    .await
+                {
+                    Ok(_) => success_text,
+                    Err(err) => {
+                        error!("[JTC] Failed granting access in {room_channel_id}: {err:#}");
+                        i18n::t(lang, "services.jtc.permit_none").to_string()
+                    }
+                };
                 let _ = interaction
                     .edit_response(
                         &ctx.http,
@@ -322,35 +364,20 @@ impl JoinToCreateService {
                     return;
                 };
 
-                if let Err(err) = interaction.defer(&ctx.http).await {
-                    error!("[JTC] Failed deferring transfer select: {err}");
-                    return;
-                }
-
                 if self.find_member_voice_channel(ctx, guild_id, target_id) != Some(room_channel_id)
                 {
                     let _ = interaction
-                        .edit_response(
+                        .create_response(
                             &ctx.http,
-                            EditInteractionResponse::new()
-                                .content(i18n::t(lang, "services.jtc.transfer_left"))
-                                .components(vec![]),
+                            CreateInteractionResponse::UpdateMessage(
+                                CreateInteractionResponseMessage::new()
+                                    .content(i18n::t(lang, "services.jtc.transfer_left"))
+                                    .components(vec![]),
+                            ),
                         )
                         .await;
                     return;
                 }
-
-                let lock = self.room_lock(room_channel_id);
-                let _guard = lock.lock().await;
-                self.transfer_ownership_internal(
-                    ctx,
-                    guild_id,
-                    room_channel_id,
-                    user_id,
-                    target_id,
-                    false,
-                )
-                .await;
 
                 let uid_s = target_id.get().to_string();
                 let reply_text = i18n::tf(
@@ -359,14 +386,50 @@ impl JoinToCreateService {
                     &[("emoji", gs.emojis.get("transfer")), ("user_id", &uid_s)],
                 );
 
-                let _ = interaction
-                    .edit_response(
+                let lock = self.room_lock(room_channel_id);
+                if let Ok(_guard) = lock.try_lock() {
+                    let _ = tokio::join!(
+                        self.transfer_ownership_internal(
+                            ctx,
+                            guild_id,
+                            room_channel_id,
+                            user_id,
+                            target_id,
+                            false,
+                        ),
+                        interaction.create_response(
+                            &ctx.http,
+                            CreateInteractionResponse::UpdateMessage(
+                                CreateInteractionResponseMessage::new()
+                                    .content(&reply_text)
+                                    .components(vec![]),
+                            ),
+                        ),
+                    );
+                    return;
+                }
+
+                if let Err(err) = interaction.defer(&ctx.http).await {
+                    error!("[JTC] Failed deferring transfer select: {err}");
+                    return;
+                }
+                let _guard = lock.lock().await;
+                let _ = tokio::join!(
+                    self.transfer_ownership_internal(
+                        ctx,
+                        guild_id,
+                        room_channel_id,
+                        user_id,
+                        target_id,
+                        false,
+                    ),
+                    interaction.edit_response(
                         &ctx.http,
                         EditInteractionResponse::new()
                             .content(reply_text)
                             .components(vec![]),
-                    )
-                    .await;
+                    ),
+                );
             }
 
             _ => {}
@@ -420,33 +483,45 @@ impl JoinToCreateService {
             return;
         }
 
+        let claim_ok = i18n::tf(
+            lang,
+            "services.jtc.claim_ok",
+            &[("emoji", gs.emojis.get("claim"))],
+        );
+
+        let lock = self.room_lock(room_channel_id);
+        if let Ok(_guard) = lock.try_lock() {
+            tokio::join!(
+                self.transfer_ownership_internal(
+                    ctx,
+                    guild_id,
+                    room_channel_id,
+                    state.owner_id,
+                    user_id,
+                    false,
+                ),
+                ui_ix::reply_component_ephemeral(ctx, interaction, &claim_ok),
+            );
+            return;
+        }
+
         if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
             error!("[JTC] Failed deferring claim button: {err}");
             return;
         }
 
-        let lock = self.room_lock(room_channel_id);
         let _guard = lock.lock().await;
-        self.transfer_ownership_internal(
-            ctx,
-            guild_id,
-            room_channel_id,
-            state.owner_id,
-            user_id,
-            false,
-        )
-        .await;
-
-        let _ = interaction
-            .edit_response(
-                &ctx.http,
-                EditInteractionResponse::new().content(i18n::tf(
-                    lang,
-                    "services.jtc.claim_ok",
-                    &[("emoji", gs.emojis.get("claim"))],
-                )),
-            )
-            .await;
+        let _ = tokio::join!(
+            self.transfer_ownership_internal(
+                ctx,
+                guild_id,
+                room_channel_id,
+                state.owner_id,
+                user_id,
+                false,
+            ),
+            interaction.edit_response(&ctx.http, EditInteractionResponse::new().content(claim_ok)),
+        );
     }
 
     fn component_user_profile(interaction: &ComponentInteraction) -> (String, Option<String>) {
@@ -748,12 +823,40 @@ impl JoinToCreateService {
             return;
         }
 
-        let mut options = Vec::with_capacity(humans.len());
-        for uid in humans {
-            let (name, _) = self.resolve_user_profile(ctx, guild_id, uid).await;
-            let label: String = name.chars().take(95).collect();
-            options.push(CreateSelectMenuOption::new(label, uid.get().to_string()));
+        let mut tasks = JoinSet::new();
+        for (idx, uid) in humans.into_iter().enumerate() {
+            if let Some((name, _)) = self.resolve_user_profile_cached(ctx, guild_id, uid) {
+                tasks.spawn(async move { (idx, uid, name) });
+            } else {
+                let http = Arc::clone(&ctx.http);
+                tasks.spawn(async move {
+                    let name = match guild_id.member(&http, uid).await {
+                        Ok(member) => member.display_name().to_string(),
+                        Err(_) => match uid.to_user(&http).await {
+                            Ok(user) => user.global_name.unwrap_or(user.name),
+                            Err(_) => format!("User {}", uid.get()),
+                        },
+                    };
+                    (idx, uid, name)
+                });
+            }
         }
+
+        let mut resolved = Vec::new();
+        while let Some(res) = tasks.join_next().await {
+            if let Ok(item) = res {
+                resolved.push(item);
+            }
+        }
+        resolved.sort_by_key(|(idx, _, _)| *idx);
+
+        let options: Vec<CreateSelectMenuOption> = resolved
+            .into_iter()
+            .map(|(_, uid, name)| {
+                let label: String = name.chars().take(95).collect();
+                CreateSelectMenuOption::new(label, uid.get().to_string())
+            })
+            .collect();
 
         let menu = CreateSelectMenu::new(select_id, CreateSelectMenuKind::String { options })
             .placeholder(placeholder);

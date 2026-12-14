@@ -56,7 +56,11 @@ impl EventHandler for GatewayHandler {
             guild.name, guild.id, guild.member_count
         );
 
-        if self.synced_guilds.insert(guild.id) {
+        let should_sync = self.synced_guilds.insert(guild.id);
+        let register_fut = async {
+            if !should_sync {
+                return;
+            }
             let cmds = commands::register_all();
             match guild.id.set_commands(&ctx.http, cmds).await {
                 Ok(list) => info!(
@@ -69,10 +73,18 @@ impl EventHandler for GatewayHandler {
                     guild.name
                 ),
             }
-            self.state.invites.sync_guild(&ctx, guild.id).await;
-        }
+        };
+        let invites_fut = async {
+            if should_sync {
+                self.state.invites.sync_guild(&ctx, guild.id).await;
+            }
+        };
 
-        self.state.jtc.cleanup_guild_channels(&ctx, guild.id).await;
+        tokio::join!(
+            register_fut,
+            invites_fut,
+            self.state.jtc.cleanup_guild_channels(&ctx, guild.id),
+        );
     }
 
     async fn invite_create(&self, _ctx: Context, data: InviteCreateEvent) {

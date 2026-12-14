@@ -1,9 +1,12 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serenity::all::{
     ButtonStyle, ChannelId, Colour, ComponentInteraction, Context, CreateActionRow, CreateButton,
+    CreateInteractionResponse, CreateInteractionResponseMessage, EditInteractionResponse,
     EditMessage, GuildId, MessageId, Reaction, RoleId,
 };
+use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
 use crate::domain::{GuildSettings, Language, PanelMode, RoleBinding, RolePanelInfo};
@@ -37,7 +40,8 @@ pub async fn handle_reaction_add(ctx: &Context, store: &SettingsStore, reaction:
         .map(|b| RoleId::new(b.role_id))
         .collect();
 
-    for role_id in matched_roles {
+    if matched_roles.len() == 1 {
+        let role_id = matched_roles[0];
         match ctx
             .http
             .add_member_role(guild_id, user_id, role_id, Some("Emoji role selection"))
@@ -46,7 +50,23 @@ pub async fn handle_reaction_add(ctx: &Context, store: &SettingsStore, reaction:
             Ok(_) => info!("[Roles] Granted role {role_id} to {user_id} via reaction"),
             Err(err) => error!("[Roles] Failed granting role {role_id} to {user_id}: {err}"),
         }
+        return;
     }
+
+    let mut tasks = JoinSet::new();
+    for role_id in matched_roles {
+        let http = Arc::clone(&ctx.http);
+        tasks.spawn(async move {
+            match http
+                .add_member_role(guild_id, user_id, role_id, Some("Emoji role selection"))
+                .await
+            {
+                Ok(_) => info!("[Roles] Granted role {role_id} to {user_id} via reaction"),
+                Err(err) => error!("[Roles] Failed granting role {role_id} to {user_id}: {err}"),
+            }
+        });
+    }
+    while tasks.join_next().await.is_some() {}
 }
 
 pub async fn handle_reaction_remove(ctx: &Context, store: &SettingsStore, reaction: &Reaction) {
@@ -70,7 +90,8 @@ pub async fn handle_reaction_remove(ctx: &Context, store: &SettingsStore, reacti
         .map(|b| RoleId::new(b.role_id))
         .collect();
 
-    for role_id in matched_roles {
+    if matched_roles.len() == 1 {
+        let role_id = matched_roles[0];
         match ctx
             .http
             .remove_member_role(guild_id, user_id, role_id, Some("Removed emoji reaction"))
@@ -79,7 +100,23 @@ pub async fn handle_reaction_remove(ctx: &Context, store: &SettingsStore, reacti
             Ok(_) => info!("[Roles] Removed role {role_id} from {user_id} via reaction"),
             Err(err) => warn!("[Roles] Failed removing role {role_id} from {user_id}: {err}"),
         }
+        return;
     }
+
+    let mut tasks = JoinSet::new();
+    for role_id in matched_roles {
+        let http = Arc::clone(&ctx.http);
+        tasks.spawn(async move {
+            match http
+                .remove_member_role(guild_id, user_id, role_id, Some("Removed emoji reaction"))
+                .await
+            {
+                Ok(_) => info!("[Roles] Removed role {role_id} from {user_id} via reaction"),
+                Err(err) => warn!("[Roles] Failed removing role {role_id} from {user_id}: {err}"),
+            }
+        });
+    }
+    while tasks.join_next().await.is_some() {}
 }
 
 pub fn build_roles_card(
@@ -258,18 +295,53 @@ pub async fn sync_panel_on_discord(
             "[Roles] Could not update panel message {} in {}: {err}",
             panel.message_id, panel.channel_id
         );
+    }
+}
+
+pub async fn sync_all_panels_on_discord(
+    ctx: &Context,
+    guild_id: GuildId,
+    settings: &GuildSettings,
+) {
+    if settings.role_panels.is_empty() {
         return;
     }
 
-    if panel.mode == PanelMode::Reactions {
-        for b in settings.bindings_for_message(panel.message_id) {
-            if let Some(reaction_type) = render::parse_emoji(&b.emoji) {
-                let _ = channel_id
-                    .create_reaction(&ctx.http, message_id, reaction_type)
-                    .await;
+    let (server_name, guild_icon) = ctx
+        .cache
+        .guild(guild_id)
+        .map(|g| (g.name.clone(), g.icon_url()))
+        .unwrap_or_else(|| ("Server".to_string(), None));
+    let role_names = collect_guild_role_names(ctx, guild_id);
+
+    let mut tasks = JoinSet::new();
+    for panel in &settings.role_panels {
+        let card = build_roles_card(
+            settings,
+            &server_name,
+            guild_icon.as_deref(),
+            Some(panel.message_id),
+            panel.mode,
+            &role_names,
+        );
+        let edit = EditMessage::new()
+            .content(card.content)
+            .embed(card.embed)
+            .components(card.components);
+        let channel_id = ChannelId::new(panel.channel_id);
+        let message_id = MessageId::new(panel.message_id);
+        let http = Arc::clone(&ctx.http);
+
+        tasks.spawn(async move {
+            if let Err(err) = channel_id.edit_message(&http, message_id, edit).await {
+                warn!(
+                    "[Roles] Could not update panel message {} in {}: {err}",
+                    message_id, channel_id
+                );
             }
-        }
+        });
     }
+    while tasks.join_next().await.is_some() {}
 }
 
 pub async fn handle_role_button(
@@ -315,50 +387,70 @@ pub async fn handle_role_button(
         .as_ref()
         .is_some_and(|m| m.roles.contains(&role_id));
 
-    let role_err_msg = i18n::t(lang, "services.roles.update_failed").to_string();
-
-    let reply_text = if has_role {
-        match ctx
-            .http
-            .remove_member_role(
-                guild_id,
-                interaction.user.id,
-                role_id,
-                Some("Role panel toggle off"),
-            )
-            .await
-        {
-            Ok(_) => i18n::tf(lang, "services.roles.removed_role", &[("role_id", &rid_s)]),
-            Err(err) => {
-                error!("[Roles] Failed removing role {role_id}: {err}");
-                role_err_msg
-            }
-        }
+    let optimistic_reply = if has_role {
+        i18n::tf(lang, "services.roles.removed_role", &[("role_id", &rid_s)])
     } else {
-        match ctx
-            .http
-            .add_member_role(
-                guild_id,
-                interaction.user.id,
-                role_id,
-                Some("Role panel toggle on"),
-            )
-            .await
-        {
-            Ok(_) => i18n::tf(
-                lang,
-                "services.roles.added_role",
-                &[
-                    ("emoji", settings.emojis.get("verify")),
-                    ("role_id", &rid_s),
-                ],
-            ),
-            Err(err) => {
-                error!("[Roles] Failed granting role {role_id}: {err}");
-                role_err_msg
-            }
+        i18n::tf(
+            lang,
+            "services.roles.added_role",
+            &[
+                ("emoji", settings.emojis.get("verify")),
+                ("role_id", &rid_s),
+            ],
+        )
+    };
+
+    let role_fut = async {
+        if has_role {
+            ctx.http
+                .remove_member_role(
+                    guild_id,
+                    interaction.user.id,
+                    role_id,
+                    Some("Role panel toggle off"),
+                )
+                .await
+        } else {
+            ctx.http
+                .add_member_role(
+                    guild_id,
+                    interaction.user.id,
+                    role_id,
+                    Some("Role panel toggle on"),
+                )
+                .await
         }
     };
 
-    ui_ix::reply_component_ephemeral(ctx, interaction, &reply_text).await;
+    let reply_fut = interaction.create_response(
+        &ctx.http,
+        CreateInteractionResponse::Message(
+            CreateInteractionResponseMessage::new()
+                .content(&optimistic_reply)
+                .ephemeral(true),
+        ),
+    );
+
+    let (role_res, reply_res) = tokio::join!(role_fut, reply_fut);
+
+    if let Err(err) = role_res {
+        if has_role {
+            error!("[Roles] Failed removing role {role_id}: {err}");
+        } else {
+            error!("[Roles] Failed granting role {role_id}: {err}");
+        }
+        let err_msg = i18n::t(lang, "services.roles.update_failed");
+        if reply_res.is_ok() {
+            let _ = interaction
+                .edit_response(&ctx.http, EditInteractionResponse::new().content(err_msg))
+                .await;
+        } else {
+            ui_ix::reply_component_ephemeral(ctx, interaction, err_msg).await;
+        }
+    } else if let Err(err) = reply_res {
+        error!(
+            "[Interaction] Component reply failed for {}: {err}",
+            interaction.data.custom_id
+        );
+    }
 }

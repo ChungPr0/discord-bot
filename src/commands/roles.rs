@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serenity::all::{
     ChannelId, ChannelType, CommandInteraction, CommandOptionType, Context, CreateCommand,
     CreateCommandOption, CreateEmbed, CreateInteractionResponseMessage, MessageId, Permissions,
     ResolvedValue,
 };
+use tokio::task::JoinSet;
 use tracing::warn;
 
 use crate::domain::{PanelMode, RoleBinding, RolePanelInfo};
@@ -386,28 +388,29 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 }
             };
 
-            if let Some(ref panel) = tracked_panel {
-                roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
-            }
-
             let rid_s = role_id.get().to_string();
             let mid_s = target_msg_id.to_string();
             let cid_s = target_channel.get().to_string();
-            ui_ix::reply_cmd_ephemeral(
-                ctx,
-                command,
-                &i18n::tf(
-                    lang,
-                    "cmd.roles.bound",
-                    &[
-                        ("emoji", &resolved_emoji),
-                        ("role_id", &rid_s),
-                        ("message_id", &mid_s),
-                        ("channel_id", &cid_s),
-                    ],
-                ),
-            )
-            .await;
+            let reply_text = i18n::tf(
+                lang,
+                "cmd.roles.bound",
+                &[
+                    ("emoji", &resolved_emoji),
+                    ("role_id", &rid_s),
+                    ("message_id", &mid_s),
+                    ("channel_id", &cid_s),
+                ],
+            );
+
+            let sync_fut = async {
+                if let Some(ref panel) = tracked_panel {
+                    roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
+                }
+            };
+            tokio::join!(
+                sync_fut,
+                ui_ix::reply_cmd_ephemeral(ctx, command, &reply_text),
+            );
         }
 
         ("remove", ResolvedValue::SubCommand(sub_opts)) => {
@@ -492,37 +495,47 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 return;
             }
 
-            for (em_str, ch_opt) in removed_emojis {
-                let still_used = updated_gs
-                    .role_bindings
-                    .iter()
-                    .any(|b| b.message_id == target_msg_id && b.emoji == em_str);
-                if !still_used
-                    && let Some(cid) = ch_opt
-                    && let Some(rt) = render::parse_emoji(&em_str)
-                {
-                    let _ = ChannelId::new(cid)
-                        .delete_reaction_emoji(&ctx.http, MessageId::new(target_msg_id), rt)
-                        .await;
-                }
-            }
-
-            if let Some(panel) = updated_gs.find_panel(target_msg_id) {
-                roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
-            }
-
             let count_s = removed_count.to_string();
             let mid_s = target_msg_id.to_string();
-            ui_ix::reply_cmd_ephemeral(
-                ctx,
-                command,
-                &i18n::tf(
-                    lang,
-                    "cmd.roles.removed",
-                    &[("count", &count_s), ("message_id", &mid_s)],
-                ),
-            )
-            .await;
+            let reply_text = i18n::tf(
+                lang,
+                "cmd.roles.removed",
+                &[("count", &count_s), ("message_id", &mid_s)],
+            );
+
+            let reactions_fut = async {
+                let mut tasks = JoinSet::new();
+                for (em_str, ch_opt) in removed_emojis {
+                    let still_used = updated_gs
+                        .role_bindings
+                        .iter()
+                        .any(|b| b.message_id == target_msg_id && b.emoji == em_str);
+                    if !still_used
+                        && let Some(cid) = ch_opt
+                        && let Some(rt) = render::parse_emoji(&em_str)
+                    {
+                        let http = Arc::clone(&ctx.http);
+                        tasks.spawn(async move {
+                            let _ = ChannelId::new(cid)
+                                .delete_reaction_emoji(&http, MessageId::new(target_msg_id), rt)
+                                .await;
+                        });
+                    }
+                }
+                while tasks.join_next().await.is_some() {}
+            };
+
+            let sync_fut = async {
+                if let Some(panel) = updated_gs.find_panel(target_msg_id) {
+                    roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
+                }
+            };
+
+            tokio::join!(
+                reactions_fut,
+                sync_fut,
+                ui_ix::reply_cmd_ephemeral(ctx, command, &reply_text),
+            );
         }
 
         ("list", _) => {
@@ -623,12 +636,6 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 }
             };
 
-            if let Some(mid) = msg_filter
-                && let Some(panel) = updated_gs.find_panel(mid)
-            {
-                roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
-            }
-
             let text = match msg_filter {
                 Some(mid) => {
                     let mid_s = mid.to_string();
@@ -636,7 +643,14 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 }
                 None => i18n::t(lang, "cmd.roles.cleared_all").to_string(),
             };
-            ui_ix::reply_cmd_ephemeral(ctx, command, &text).await;
+            let sync_fut = async {
+                if let Some(mid) = msg_filter
+                    && let Some(panel) = updated_gs.find_panel(mid)
+                {
+                    roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
+                }
+            };
+            tokio::join!(sync_fut, ui_ix::reply_cmd_ephemeral(ctx, command, &text));
         }
 
         _ => {}

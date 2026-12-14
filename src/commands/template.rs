@@ -434,21 +434,22 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
             });
             match res {
                 Ok(updated_gs) => {
-                    if kind == "roles" || kind == "all" {
-                        for panel in &updated_gs.role_panels {
-                            roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel)
-                                .await;
+                    let reply = i18n::tf(lang, "cmd.template.reset_done", &[("kind", kind)]);
+                    let roles_fut = async {
+                        if kind == "roles" || kind == "all" {
+                            roles_svc::sync_all_panels_on_discord(ctx, guild_id, &updated_gs).await;
                         }
-                    }
-                    if kind == "jtc" || kind == "all" {
-                        app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
-                    }
-                    ui_ix::reply_cmd_ephemeral(
-                        ctx,
-                        command,
-                        &i18n::tf(lang, "cmd.template.reset_done", &[("kind", kind)]),
-                    )
-                    .await;
+                    };
+                    let jtc_fut = async {
+                        if kind == "jtc" || kind == "all" {
+                            app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
+                        }
+                    };
+                    tokio::join!(
+                        roles_fut,
+                        jtc_fut,
+                        ui_ix::reply_cmd_ephemeral(ctx, command, &reply),
+                    );
                 }
                 Err(err) => {
                     let err_s = err.to_string();
@@ -519,22 +520,25 @@ pub async fn handle_modal(ctx: &Context, modal: &ModalInteraction, app: &AppStat
         }
     });
 
-    let msg_text = match res {
+    match res {
         Ok(updated_gs) => {
-            if kind == "roles" || kind == "verify" {
-                for panel in &updated_gs.role_panels {
-                    roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
+            let msg_text = i18n::tf(lang, "cmd.template.saved", &[("kind", kind)]);
+            let sync_fut = async {
+                if kind == "roles" || kind == "verify" {
+                    roles_svc::sync_all_panels_on_discord(ctx, guild_id, &updated_gs).await;
+                } else if kind == "jtc" {
+                    app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
                 }
-            } else if kind == "jtc" {
-                app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
-            }
-            i18n::tf(lang, "cmd.template.saved", &[("kind", kind)])
+            };
+            tokio::join!(
+                sync_fut,
+                ui_ix::reply_modal_ephemeral(ctx, modal, &msg_text),
+            );
         }
         Err(err) => {
             let err_s = err.to_string();
-            i18n::tf(lang, "cmd.template.save_failed", &[("err", &err_s)])
+            let msg_text = i18n::tf(lang, "cmd.template.save_failed", &[("err", &err_s)]);
+            ui_ix::reply_modal_ephemeral(ctx, modal, &msg_text).await;
         }
-    };
-
-    ui_ix::reply_modal_ephemeral(ctx, modal, &msg_text).await;
+    }
 }

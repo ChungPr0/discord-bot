@@ -352,11 +352,6 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
 
             match res {
                 Ok(updated_gs) => {
-                    for panel in &updated_gs.role_panels {
-                        roles_svc::sync_panel_on_discord(ctx, guild_id, &updated_gs, panel).await;
-                    }
-                    app.jtc.refresh_all_guild_panels(ctx, guild_id).await;
-
                     let key = if force_reset {
                         "cmd.config.language_updated_reset"
                     } else {
@@ -367,7 +362,12 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         key,
                         &[("language", target_lang.display_name())],
                     );
-                    ui_ix::reply_cmd_ephemeral(ctx, command, &msg).await;
+
+                    tokio::join!(
+                        roles_svc::sync_all_panels_on_discord(ctx, guild_id, &updated_gs),
+                        app.jtc.refresh_all_guild_panels(ctx, guild_id),
+                        ui_ix::reply_cmd_ephemeral(ctx, command, &msg),
+                    );
                 }
                 Err(err) => {
                     let err_s = err.to_string();

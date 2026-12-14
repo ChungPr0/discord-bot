@@ -36,9 +36,16 @@ impl JoinToCreateService {
                 continue;
             }
 
-            let channel_opt = match channel_id.to_channel(&ctx.http).await {
-                Ok(ch) => ch.guild(),
-                Err(_) => None,
+            let channel_opt = ctx
+                .cache
+                .guild(guild_id)
+                .and_then(|g| g.channels.get(&channel_id).cloned());
+            let channel_opt = match channel_opt {
+                Some(ch) => Some(ch),
+                None => match channel_id.to_channel(&ctx.http).await {
+                    Ok(ch) => ch.guild(),
+                    Err(_) => None,
+                },
             };
 
             let Some(guild_channel) = channel_opt else {
