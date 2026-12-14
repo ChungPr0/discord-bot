@@ -55,6 +55,7 @@ impl JoinToCreateService {
                 if let Some(limit) = guild_channel.user_limit {
                     room.user_limit = limit;
                 }
+                room.cached_overwrites = guild_channel.permission_overwrites.clone();
                 if room.base_overwrites.is_empty() {
                     room.base_overwrites = Self::snapshot_role_overwrites(
                         ctx,
@@ -115,25 +116,52 @@ impl JoinToCreateService {
             return;
         }
 
-        if let Some(left_id) = old_channel
-            && self.rooms.contains_key(&left_id)
-        {
-            self.handle_room_leave(ctx, guild_id, left_id, new.user_id)
-                .await;
-        }
+        let left_temp_room = old_channel.filter(|id| self.rooms.contains_key(id));
 
-        let gs = self.settings.get(guild_id);
+        let trigger_join = {
+            let gs = self.settings.get(guild_id);
+            if let Some(trigger_id) = gs.jtc_trigger_channel()
+                && new_channel == Some(trigger_id)
+            {
+                let is_bot = new.member.as_ref().map(|m| m.user.bot).unwrap_or(false);
+                if !is_bot {
+                    let (display_name, avatar_url) = match new.member.as_ref() {
+                        Some(m) => (m.display_name().to_string(), Some(m.face())),
+                        None => self
+                            .resolve_user_profile_cached(ctx, guild_id, new.user_id)
+                            .unwrap_or_else(|| {
+                                (format!("Member {}", new.user_id.get() % 10000), None)
+                            }),
+                    };
+                    Some((gs, trigger_id, display_name, avatar_url))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
 
-        if let Some(trigger_id) = gs.jtc_trigger_channel()
-            && new_channel == Some(trigger_id)
-        {
-            let is_bot = new.member.as_ref().map(|m| m.user.bot).unwrap_or(false);
-            if !is_bot {
-                let display_name = new
-                    .member
-                    .as_ref()
-                    .map(|m| m.display_name().to_string())
-                    .unwrap_or_else(|| format!("Member {}", new.user_id.get() % 10000));
+        match (left_temp_room, trigger_join) {
+            (Some(left_id), Some((gs, trigger_id, display_name, avatar_url))) => {
+                tokio::join!(
+                    self.handle_room_leave(ctx, guild_id, left_id, new.user_id),
+                    self.create_room_for_member(
+                        ctx,
+                        guild_id,
+                        &gs,
+                        trigger_id,
+                        new.user_id,
+                        &display_name,
+                        avatar_url.as_deref(),
+                    ),
+                );
+            }
+            (Some(left_id), None) => {
+                self.handle_room_leave(ctx, guild_id, left_id, new.user_id)
+                    .await;
+            }
+            (None, Some((gs, trigger_id, display_name, avatar_url))) => {
                 self.create_room_for_member(
                     ctx,
                     guild_id,
@@ -141,12 +169,15 @@ impl JoinToCreateService {
                     trigger_id,
                     new.user_id,
                     &display_name,
+                    avatar_url.as_deref(),
                 )
                 .await;
             }
+            (None, None) => {}
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_room_for_member(
         &self,
         ctx: &Context,
@@ -155,6 +186,7 @@ impl JoinToCreateService {
         trigger_id: ChannelId,
         user_id: UserId,
         display_name: &str,
+        owner_avatar: Option<&str>,
     ) {
         if !self.creating_users.insert(user_id) {
             return;
@@ -229,13 +261,23 @@ impl JoinToCreateService {
             user_limit: 0,
             created_at: telemetry::now_unix(),
             base_overwrites,
+            cached_overwrites: new_channel.permission_overwrites.clone(),
         };
 
+        // Insert into in-memory map immediately so voice/button events see the room,
+        // build the control panel synchronously (0 extra REST calls), and fire
+        // `move_member` + `send_message` in parallel without blocking on SQLite.
         self.rooms.insert(new_channel.id, state.clone());
-        self.persist_room(new_channel.id, &state);
         info!("[JTC] Created room '{}' for {}", room_name, display_name);
 
-        let (content, embed) = self.build_panel_embed(ctx, guild_id, gs, &state).await;
+        let (content, embed) = self.build_panel_embed_with_profile(
+            ctx,
+            guild_id,
+            gs,
+            &state,
+            display_name,
+            owner_avatar,
+        );
         let components = Self::build_panel_components(gs, &state);
 
         let mut msg_builder = CreateMessage::new().embed(embed).components(components);
@@ -250,7 +292,13 @@ impl JoinToCreateService {
 
         if let Ok(panel_msg) = panel_res {
             state.panel_message_id = Some(panel_msg.id);
-            self.rooms.insert(new_channel.id, state.clone());
+            if let Some(mut room) = self.rooms.get_mut(&new_channel.id) {
+                room.panel_message_id = Some(panel_msg.id);
+                let latest = room.clone();
+                drop(room);
+                self.persist_room(new_channel.id, &latest);
+            }
+        } else if self.rooms.contains_key(&new_channel.id) {
             self.persist_room(new_channel.id, &state);
         }
 
@@ -314,25 +362,28 @@ impl JoinToCreateService {
         self.rooms.insert(channel_id, state.clone());
         self.persist_room(channel_id, &state);
 
-        let (perm_res, _) = tokio::join!(
+        let announce_fut = async {
+            if announce_auto {
+                let gs = self.settings.get(guild_id);
+                let uid_s = new_owner.get().to_string();
+                let msg = i18n::tf(
+                    gs.language,
+                    "services.jtc.auto_transfer",
+                    &[("emoji", gs.emojis.get("transfer")), ("user_id", &uid_s)],
+                );
+                let _ = channel_id
+                    .send_message(&ctx.http, CreateMessage::new().content(msg))
+                    .await;
+            }
+        };
+
+        let (perm_res, _, _) = tokio::join!(
             self.swap_owner_overwrites(ctx, guild_id, channel_id, old_owner, new_owner),
             self.refresh_panel_message(ctx, guild_id, channel_id, &state),
+            announce_fut,
         );
         if let Err(err) = perm_res {
             warn!("[JTC] Failed swapping owner overwrites for {channel_id}: {err:#}");
-        }
-
-        if announce_auto {
-            let gs = self.settings.get(guild_id);
-            let uid_s = new_owner.get().to_string();
-            let msg = i18n::tf(
-                gs.language,
-                "services.jtc.auto_transfer",
-                &[("emoji", gs.emojis.get("transfer")), ("user_id", &uid_s)],
-            );
-            let _ = channel_id
-                .send_message(&ctx.http, CreateMessage::new().content(msg))
-                .await;
         }
     }
 

@@ -77,8 +77,10 @@ impl JoinToCreateService {
         list
     }
 
-    /// Reads current permission overwrites from cache (falling back to a single REST fetch).
+    /// Reads current permission overwrites from Serenity cache, falling back to
+    /// our in-memory `RoomState::cached_overwrites` before ever making a REST fetch.
     pub(super) async fn current_channel_overwrites(
+        &self,
         ctx: &Context,
         guild_id: GuildId,
         channel_id: ChannelId,
@@ -89,6 +91,15 @@ impl JoinToCreateService {
                 .map(|c| c.permission_overwrites.clone())
         }) {
             return cached;
+        }
+
+        if let Some(local) = self
+            .rooms
+            .get(&channel_id)
+            .filter(|r| !r.cached_overwrites.is_empty())
+            .map(|r| r.cached_overwrites.clone())
+        {
+            return local;
         }
 
         match channel_id.to_channel(&ctx.http).await {
@@ -118,8 +129,10 @@ impl JoinToCreateService {
         is_locked: bool,
         is_hidden: bool,
         owner_id: UserId,
-    ) -> anyhow::Result<()> {
-        let mut overwrites = Self::current_channel_overwrites(ctx, guild_id, channel_id).await;
+    ) -> anyhow::Result<Vec<PermissionOverwrite>> {
+        let mut overwrites = self
+            .current_channel_overwrites(ctx, guild_id, channel_id)
+            .await;
         Self::upsert_overwrite(&mut overwrites, Self::owner_permission_overwrite(owner_id));
 
         let saved_roles: Vec<SavedRoleOverwrite> = self
@@ -152,11 +165,11 @@ impl JoinToCreateService {
             Self::upsert_overwrite(&mut overwrites, PermissionOverwrite { allow, deny, kind });
         }
 
-        channel_id
+        let updated = channel_id
             .edit(&ctx.http, EditChannel::new().permissions(overwrites))
             .await?;
 
-        Ok(())
+        Ok(updated.permission_overwrites)
     }
 
     /// Grants room access to multiple members in ONE atomic `PATCH /channels/{id}` call.
@@ -167,7 +180,9 @@ impl JoinToCreateService {
         channel_id: ChannelId,
         member_ids: &[UserId],
     ) -> anyhow::Result<()> {
-        let mut overwrites = Self::current_channel_overwrites(ctx, guild_id, channel_id).await;
+        let mut overwrites = self
+            .current_channel_overwrites(ctx, guild_id, channel_id)
+            .await;
 
         for &target_id in member_ids {
             Self::upsert_overwrite(
@@ -183,9 +198,13 @@ impl JoinToCreateService {
             );
         }
 
-        channel_id
+        let updated = channel_id
             .edit(&ctx.http, EditChannel::new().permissions(overwrites))
             .await?;
+
+        if let Some(mut room) = self.rooms.get_mut(&channel_id) {
+            room.cached_overwrites = updated.permission_overwrites;
+        }
 
         Ok(())
     }
@@ -199,16 +218,22 @@ impl JoinToCreateService {
         old_owner: UserId,
         new_owner: UserId,
     ) -> anyhow::Result<()> {
-        let mut overwrites = Self::current_channel_overwrites(ctx, guild_id, channel_id).await;
+        let mut overwrites = self
+            .current_channel_overwrites(ctx, guild_id, channel_id)
+            .await;
 
         if old_owner != new_owner {
             overwrites.retain(|ow| ow.kind != PermissionOverwriteType::Member(old_owner));
         }
         Self::upsert_overwrite(&mut overwrites, Self::owner_permission_overwrite(new_owner));
 
-        channel_id
+        let updated = channel_id
             .edit(&ctx.http, EditChannel::new().permissions(overwrites))
             .await?;
+
+        if let Some(mut room) = self.rooms.get_mut(&channel_id) {
+            room.cached_overwrites = updated.permission_overwrites;
+        }
 
         Ok(())
     }

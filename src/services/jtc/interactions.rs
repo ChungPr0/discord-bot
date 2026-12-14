@@ -74,121 +74,29 @@ impl JoinToCreateService {
                 ComponentInteractionDataKind::Button,
                 "jtc:toggle_lock" | "jtc:lock" | "jtc:unlock",
             ) => {
-                if let Err(err) = interaction.defer(&ctx.http).await {
-                    error!("[JTC] Failed deferring lock button: {err}");
-                    return;
-                }
-
-                let lock = self.room_lock(room_channel_id);
-                let _guard = lock.lock().await;
-                let Some(mut latest) = self.get_room(room_channel_id) else {
-                    return;
-                };
-
-                let target_lock = match custom_id {
-                    "jtc:lock" => true,
-                    "jtc:unlock" => false,
-                    _ => !latest.is_locked,
-                };
-                if let Err(err) = self
-                    .apply_room_visibility_and_lock(
-                        ctx,
-                        guild_id,
-                        room_channel_id,
-                        target_lock,
-                        latest.is_hidden,
-                        latest.owner_id,
-                    )
-                    .await
-                {
-                    error!("[JTC] Failed updating lock state for {room_channel_id}: {err:#}");
-                    let _ = interaction
-                        .create_followup(
-                            &ctx.http,
-                            CreateInteractionResponseFollowup::new()
-                                .content(i18n::t(lang, "cmd.voice.lock_failed"))
-                                .ephemeral(true),
-                        )
-                        .await;
-                    return;
-                }
-
-                latest.is_locked = target_lock;
-                self.rooms.insert(room_channel_id, latest.clone());
-                self.persist_room(room_channel_id, &latest);
-
-                let (_, embed) = self.build_panel_embed(ctx, guild_id, &gs, &latest).await;
-                let components = Self::build_panel_components(&gs, &latest);
-                if let Err(err) = interaction
-                    .edit_response(
-                        &ctx.http,
-                        EditInteractionResponse::new()
-                            .embed(embed)
-                            .components(components),
-                    )
-                    .await
-                {
-                    error!("[JTC] Failed updating panel message: {err}");
-                }
+                self.handle_toggle_room_flag(
+                    ctx,
+                    interaction,
+                    guild_id,
+                    &gs,
+                    room_channel_id,
+                    custom_id,
+                    true,
+                )
+                .await;
             }
 
             (ComponentInteractionDataKind::Button, "jtc:toggle_hide" | "jtc:hide" | "jtc:show") => {
-                if let Err(err) = interaction.defer(&ctx.http).await {
-                    error!("[JTC] Failed deferring hide button: {err}");
-                    return;
-                }
-
-                let lock = self.room_lock(room_channel_id);
-                let _guard = lock.lock().await;
-                let Some(mut latest) = self.get_room(room_channel_id) else {
-                    return;
-                };
-
-                let target_hide = match custom_id {
-                    "jtc:hide" => true,
-                    "jtc:show" => false,
-                    _ => !latest.is_hidden,
-                };
-                if let Err(err) = self
-                    .apply_room_visibility_and_lock(
-                        ctx,
-                        guild_id,
-                        room_channel_id,
-                        latest.is_locked,
-                        target_hide,
-                        latest.owner_id,
-                    )
-                    .await
-                {
-                    error!("[JTC] Failed updating visibility for {room_channel_id}: {err:#}");
-                    let _ = interaction
-                        .create_followup(
-                            &ctx.http,
-                            CreateInteractionResponseFollowup::new()
-                                .content(i18n::t(lang, "cmd.voice.visibility_failed"))
-                                .ephemeral(true),
-                        )
-                        .await;
-                    return;
-                }
-
-                latest.is_hidden = target_hide;
-                self.rooms.insert(room_channel_id, latest.clone());
-                self.persist_room(room_channel_id, &latest);
-
-                let (_, embed) = self.build_panel_embed(ctx, guild_id, &gs, &latest).await;
-                let components = Self::build_panel_components(&gs, &latest);
-                if let Err(err) = interaction
-                    .edit_response(
-                        &ctx.http,
-                        EditInteractionResponse::new()
-                            .embed(embed)
-                            .components(components),
-                    )
-                    .await
-                {
-                    error!("[JTC] Failed updating panel message: {err}");
-                }
+                self.handle_toggle_room_flag(
+                    ctx,
+                    interaction,
+                    guild_id,
+                    &gs,
+                    room_channel_id,
+                    custom_id,
+                    false,
+                )
+                .await;
             }
 
             (ComponentInteractionDataKind::Button, "jtc:rename") => {
@@ -264,73 +172,33 @@ impl JoinToCreateService {
             }
 
             (ComponentInteractionDataKind::Button, "jtc:kick") => {
-                if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
-                    error!("[JTC] Failed deferring kick button: {err}");
-                    return;
-                }
-                let options = self
-                    .build_room_member_options(ctx, guild_id, room_channel_id, user_id)
-                    .await;
-                if options.is_empty() {
-                    let _ = interaction
-                        .edit_response(
-                            &ctx.http,
-                            EditInteractionResponse::new()
-                                .content(i18n::t(lang, "services.jtc.kick_no_members")),
-                        )
-                        .await;
-                    return;
-                }
-
-                let menu = CreateSelectMenu::new(
+                self.send_room_member_selector(
+                    ctx,
+                    interaction,
+                    guild_id,
+                    room_channel_id,
+                    user_id,
                     "jtc:kick_select",
-                    CreateSelectMenuKind::String { options },
+                    i18n::t(lang, "services.jtc.kick_no_members"),
+                    i18n::t(lang, "services.jtc.kick_prompt"),
+                    i18n::t(lang, "services.jtc.kick_placeholder"),
                 )
-                .placeholder(i18n::t(lang, "services.jtc.kick_placeholder"));
-
-                let _ = interaction
-                    .edit_response(
-                        &ctx.http,
-                        EditInteractionResponse::new()
-                            .content(i18n::t(lang, "services.jtc.kick_prompt"))
-                            .components(vec![CreateActionRow::SelectMenu(menu)]),
-                    )
-                    .await;
+                .await;
             }
 
             (ComponentInteractionDataKind::Button, "jtc:transfer") => {
-                if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
-                    error!("[JTC] Failed deferring transfer button: {err}");
-                    return;
-                }
-                let options = self
-                    .build_room_member_options(ctx, guild_id, room_channel_id, user_id)
-                    .await;
-                if options.is_empty() {
-                    let _ = interaction
-                        .edit_response(
-                            &ctx.http,
-                            EditInteractionResponse::new()
-                                .content(i18n::t(lang, "services.jtc.transfer_no_members")),
-                        )
-                        .await;
-                    return;
-                }
-
-                let menu = CreateSelectMenu::new(
+                self.send_room_member_selector(
+                    ctx,
+                    interaction,
+                    guild_id,
+                    room_channel_id,
+                    user_id,
                     "jtc:transfer_select",
-                    CreateSelectMenuKind::String { options },
+                    i18n::t(lang, "services.jtc.transfer_no_members"),
+                    i18n::t(lang, "services.jtc.transfer_prompt"),
+                    i18n::t(lang, "services.jtc.transfer_placeholder"),
                 )
-                .placeholder(i18n::t(lang, "services.jtc.transfer_placeholder"));
-
-                let _ = interaction
-                    .edit_response(
-                        &ctx.http,
-                        EditInteractionResponse::new()
-                            .content(i18n::t(lang, "services.jtc.transfer_prompt"))
-                            .components(vec![CreateActionRow::SelectMenu(menu)]),
-                    )
-                    .await;
+                .await;
             }
 
             (ComponentInteractionDataKind::UserSelect { values }, "jtc:permit_select") => {
@@ -392,19 +260,16 @@ impl JoinToCreateService {
                     return;
                 };
 
-                if let Err(err) = interaction.defer(&ctx.http).await {
-                    error!("[JTC] Failed deferring kick select: {err}");
-                    return;
-                }
-
                 if self.find_member_voice_channel(ctx, guild_id, target_id) != Some(room_channel_id)
                 {
                     let _ = interaction
-                        .edit_response(
+                        .create_response(
                             &ctx.http,
-                            EditInteractionResponse::new()
-                                .content(i18n::t(lang, "services.jtc.kick_left"))
-                                .components(vec![]),
+                            CreateInteractionResponse::UpdateMessage(
+                                CreateInteractionResponseMessage::new()
+                                    .content(i18n::t(lang, "services.jtc.kick_left"))
+                                    .components(vec![]),
+                            ),
                         )
                         .await;
                     return;
@@ -437,11 +302,13 @@ impl JoinToCreateService {
                 };
 
                 let _ = interaction
-                    .edit_response(
+                    .create_response(
                         &ctx.http,
-                        EditInteractionResponse::new()
-                            .content(reply_text)
-                            .components(vec![]),
+                        CreateInteractionResponse::UpdateMessage(
+                            CreateInteractionResponseMessage::new()
+                                .content(reply_text)
+                                .components(vec![]),
+                        ),
                     )
                     .await;
             }
@@ -582,19 +449,304 @@ impl JoinToCreateService {
             .await;
     }
 
-    async fn build_room_member_options(
+    fn component_user_profile(interaction: &ComponentInteraction) -> (String, Option<String>) {
+        if let Some(ref member) = interaction.member {
+            (member.display_name().to_string(), Some(member.face()))
+        } else {
+            let name = interaction
+                .user
+                .global_name
+                .clone()
+                .unwrap_or_else(|| interaction.user.name.clone());
+            (name, Some(interaction.user.face()))
+        }
+    }
+
+    fn modal_user_profile(modal: &ModalInteraction) -> (String, Option<String>) {
+        if let Some(ref member) = modal.member {
+            (member.display_name().to_string(), Some(member.face()))
+        } else {
+            let name = modal
+                .user
+                .global_name
+                .clone()
+                .unwrap_or_else(|| modal.user.name.clone());
+            (name, Some(modal.user.face()))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_toggle_room_flag(
         &self,
         ctx: &Context,
+        interaction: &ComponentInteraction,
         guild_id: GuildId,
-        channel_id: ChannelId,
+        gs: &GuildSettings,
+        room_channel_id: ChannelId,
+        custom_id: &str,
+        is_lock_action: bool,
+    ) {
+        let lang = gs.language;
+        let fail_key = if is_lock_action {
+            "cmd.voice.lock_failed"
+        } else {
+            "cmd.voice.visibility_failed"
+        };
+        let (owner_name, owner_avatar) = Self::component_user_profile(interaction);
+        let lock = self.room_lock(room_channel_id);
+
+        if let Ok(_guard) = lock.try_lock() {
+            // Fast path (uncontended): run `PATCH /channels/{id}` AND `UpdateMessage`
+            // concurrently in 1 single HTTP round-trip instead of 3-4 sequential RTTs.
+            let Some(latest) = self.get_room(room_channel_id) else {
+                ui_ix::reply_component_ephemeral(
+                    ctx,
+                    interaction,
+                    i18n::t(lang, "services.jtc.state_not_found"),
+                )
+                .await;
+                return;
+            };
+
+            let mut target = latest.clone();
+            if is_lock_action {
+                target.is_locked = match custom_id {
+                    "jtc:lock" => true,
+                    "jtc:unlock" => false,
+                    _ => !latest.is_locked,
+                };
+            } else {
+                target.is_hidden = match custom_id {
+                    "jtc:hide" => true,
+                    "jtc:show" => false,
+                    _ => !latest.is_hidden,
+                };
+            }
+
+            let (_, embed) = self.build_panel_embed_with_profile(
+                ctx,
+                guild_id,
+                gs,
+                &target,
+                &owner_name,
+                owner_avatar.as_deref(),
+            );
+            let components = Self::build_panel_components(gs, &target);
+            let ui_resp = CreateInteractionResponse::UpdateMessage(
+                CreateInteractionResponseMessage::new()
+                    .embed(embed)
+                    .components(components),
+            );
+
+            if target.is_locked == latest.is_locked && target.is_hidden == latest.is_hidden {
+                let _ = interaction.create_response(&ctx.http, ui_resp).await;
+                return;
+            }
+
+            let (perm_res, ui_res) = tokio::join!(
+                self.apply_room_visibility_and_lock(
+                    ctx,
+                    guild_id,
+                    room_channel_id,
+                    target.is_locked,
+                    target.is_hidden,
+                    target.owner_id,
+                ),
+                interaction.create_response(&ctx.http, ui_resp),
+            );
+
+            match perm_res {
+                Ok(new_overwrites) => {
+                    target.cached_overwrites = new_overwrites;
+                    self.rooms.insert(room_channel_id, target.clone());
+                    self.persist_room(room_channel_id, &target);
+
+                    if let Err(err) = ui_res {
+                        warn!(
+                            "[JTC] Direct UpdateMessage failed for {room_channel_id}, refreshing panel: {err}"
+                        );
+                        self.refresh_panel_message_with_profile(
+                            ctx,
+                            guild_id,
+                            room_channel_id,
+                            &target,
+                            &owner_name,
+                            owner_avatar.as_deref(),
+                        )
+                        .await;
+                    }
+                }
+                Err(err) => {
+                    error!("[JTC] Failed updating room state for {room_channel_id}: {err:#}");
+                    let fail_msg = i18n::t(lang, fail_key);
+                    if ui_res.is_ok() {
+                        let (_, old_embed) = self.build_panel_embed_with_profile(
+                            ctx,
+                            guild_id,
+                            gs,
+                            &latest,
+                            &owner_name,
+                            owner_avatar.as_deref(),
+                        );
+                        let old_components = Self::build_panel_components(gs, &latest);
+                        let _ = tokio::join!(
+                            interaction.edit_response(
+                                &ctx.http,
+                                EditInteractionResponse::new()
+                                    .embed(old_embed)
+                                    .components(old_components),
+                            ),
+                            interaction.create_followup(
+                                &ctx.http,
+                                CreateInteractionResponseFollowup::new()
+                                    .content(fail_msg)
+                                    .ephemeral(true),
+                            ),
+                        );
+                    } else {
+                        ui_ix::reply_component_ephemeral(ctx, interaction, fail_msg).await;
+                    }
+                }
+            }
+            return;
+        }
+
+        // Contended path (rapid repeat click while a previous PATCH is still in-flight):
+        // defer immediately to avoid Discord's 3s interaction timeout, then serialize.
+        if let Err(err) = interaction.defer(&ctx.http).await {
+            error!("[JTC] Failed deferring room toggle button: {err}");
+            return;
+        }
+
+        let _guard = lock.lock().await;
+        let Some(mut latest) = self.get_room(room_channel_id) else {
+            return;
+        };
+
+        if is_lock_action {
+            latest.is_locked = match custom_id {
+                "jtc:lock" => true,
+                "jtc:unlock" => false,
+                _ => !latest.is_locked,
+            };
+        } else {
+            latest.is_hidden = match custom_id {
+                "jtc:hide" => true,
+                "jtc:show" => false,
+                _ => !latest.is_hidden,
+            };
+        }
+
+        match self
+            .apply_room_visibility_and_lock(
+                ctx,
+                guild_id,
+                room_channel_id,
+                latest.is_locked,
+                latest.is_hidden,
+                latest.owner_id,
+            )
+            .await
+        {
+            Ok(new_overwrites) => {
+                latest.cached_overwrites = new_overwrites;
+                self.rooms.insert(room_channel_id, latest.clone());
+                self.persist_room(room_channel_id, &latest);
+
+                let (_, embed) = self.build_panel_embed_with_profile(
+                    ctx,
+                    guild_id,
+                    gs,
+                    &latest,
+                    &owner_name,
+                    owner_avatar.as_deref(),
+                );
+                let components = Self::build_panel_components(gs, &latest);
+                if let Err(err) = interaction
+                    .edit_response(
+                        &ctx.http,
+                        EditInteractionResponse::new()
+                            .embed(embed)
+                            .components(components),
+                    )
+                    .await
+                {
+                    error!("[JTC] Failed updating panel message: {err}");
+                }
+            }
+            Err(err) => {
+                error!("[JTC] Failed updating room state for {room_channel_id}: {err:#}");
+                let _ = interaction
+                    .create_followup(
+                        &ctx.http,
+                        CreateInteractionResponseFollowup::new()
+                            .content(i18n::t(lang, fail_key))
+                            .ephemeral(true),
+                    )
+                    .await;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_room_member_selector(
+        &self,
+        ctx: &Context,
+        interaction: &ComponentInteraction,
+        guild_id: GuildId,
+        room_channel_id: ChannelId,
         exclude_owner: UserId,
-    ) -> Vec<CreateSelectMenuOption> {
+        select_id: &str,
+        empty_msg: &str,
+        prompt_msg: &str,
+        placeholder: &str,
+    ) {
         let humans: Vec<UserId> = self
-            .human_members_in_channel(ctx, guild_id, channel_id)
+            .human_members_in_channel(ctx, guild_id, room_channel_id)
             .into_iter()
             .filter(|&id| id != exclude_owner)
             .take(25)
             .collect();
+
+        if humans.is_empty() {
+            ui_ix::reply_component_ephemeral(ctx, interaction, empty_msg).await;
+            return;
+        }
+
+        let mut cached_options = Vec::with_capacity(humans.len());
+        let mut missing_cache = false;
+        for &uid in &humans {
+            if let Some((name, _)) = self.resolve_user_profile_cached(ctx, guild_id, uid) {
+                let label: String = name.chars().take(95).collect();
+                cached_options.push(CreateSelectMenuOption::new(label, uid.get().to_string()));
+            } else {
+                missing_cache = true;
+                break;
+            }
+        }
+
+        if !missing_cache {
+            let menu = CreateSelectMenu::new(
+                select_id,
+                CreateSelectMenuKind::String {
+                    options: cached_options,
+                },
+            )
+            .placeholder(placeholder);
+            let msg = CreateInteractionResponseMessage::new()
+                .content(prompt_msg)
+                .components(vec![CreateActionRow::SelectMenu(menu)])
+                .ephemeral(true);
+            let _ = interaction
+                .create_response(&ctx.http, CreateInteractionResponse::Message(msg))
+                .await;
+            return;
+        }
+
+        if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
+            error!("[JTC] Failed deferring member selector button: {err}");
+            return;
+        }
 
         let mut options = Vec::with_capacity(humans.len());
         for uid in humans {
@@ -603,7 +755,16 @@ impl JoinToCreateService {
             options.push(CreateSelectMenuOption::new(label, uid.get().to_string()));
         }
 
-        options
+        let menu = CreateSelectMenu::new(select_id, CreateSelectMenuKind::String { options })
+            .placeholder(placeholder);
+        let _ = interaction
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new()
+                    .content(prompt_msg)
+                    .components(vec![CreateActionRow::SelectMenu(menu)]),
+            )
+            .await;
     }
 
     pub async fn handle_modal(&self, ctx: &Context, modal: &ModalInteraction) {
@@ -675,11 +836,6 @@ impl JoinToCreateService {
                     return;
                 }
 
-                if let Err(err) = modal.defer_ephemeral(&ctx.http).await {
-                    error!("[JTC] Failed deferring rename modal: {err}");
-                    return;
-                }
-
                 let formatted = gs.format_room_name(trimmed);
                 let reply = match room_channel_id
                     .edit(&ctx.http, EditChannel::new().name(&formatted))
@@ -696,9 +852,7 @@ impl JoinToCreateService {
                     }
                 };
 
-                let _ = modal
-                    .edit_response(&ctx.http, EditInteractionResponse::new().content(reply))
-                    .await;
+                ui_ix::reply_modal_ephemeral(ctx, modal, &reply).await;
             }
 
             "jtc:modal_limit" => {
@@ -724,27 +878,27 @@ impl JoinToCreateService {
                     return;
                 }
 
-                if let Err(err) = modal.defer_ephemeral(&ctx.http).await {
-                    error!("[JTC] Failed deferring limit modal: {err}");
-                    return;
-                }
-
+                let (owner_name, owner_avatar) = Self::modal_user_profile(modal);
                 let lock = self.room_lock(room_channel_id);
-                let _guard = lock.lock().await;
+                let (deferred, _guard) = match lock.try_lock() {
+                    Ok(g) => (false, g),
+                    Err(_) => {
+                        if let Err(err) = modal.defer_ephemeral(&ctx.http).await {
+                            error!("[JTC] Failed deferring limit modal: {err}");
+                            return;
+                        }
+                        (true, lock.lock().await)
+                    }
+                };
 
-                let reply = match room_channel_id
+                match room_channel_id
                     .edit(&ctx.http, EditChannel::new().user_limit(limit))
                     .await
                 {
                     Ok(_) => {
-                        if let Some(updated) =
-                            self.update_room_state(room_channel_id, |s| s.user_limit = limit)
-                        {
-                            self.refresh_panel_message(ctx, guild_id, room_channel_id, &updated)
-                                .await;
-                        }
-
-                        if limit == 0 {
+                        let updated =
+                            self.update_room_state(room_channel_id, |s| s.user_limit = limit);
+                        let reply = if limit == 0 {
                             i18n::tf(
                                 lang,
                                 "cmd.voice.limit_removed",
@@ -757,17 +911,50 @@ impl JoinToCreateService {
                                 "cmd.voice.limit_set",
                                 &[("emoji", gs.emojis.get("limit")), ("limit", &lim_s)],
                             )
-                        }
+                        };
+
+                        let panel_fut = async {
+                            if let Some(ref st) = updated {
+                                self.refresh_panel_message_with_profile(
+                                    ctx,
+                                    guild_id,
+                                    room_channel_id,
+                                    st,
+                                    &owner_name,
+                                    owner_avatar.as_deref(),
+                                )
+                                .await;
+                            }
+                        };
+                        let reply_fut = async {
+                            if deferred {
+                                let _ = modal
+                                    .edit_response(
+                                        &ctx.http,
+                                        EditInteractionResponse::new().content(&reply),
+                                    )
+                                    .await;
+                            } else {
+                                ui_ix::reply_modal_ephemeral(ctx, modal, &reply).await;
+                            }
+                        };
+                        tokio::join!(panel_fut, reply_fut);
                     }
                     Err(err) => {
                         warn!("[JTC] Failed setting user limit for {room_channel_id}: {err}");
-                        i18n::t(lang, "services.jtc.limit_update_failed").to_string()
+                        let reply = i18n::t(lang, "services.jtc.limit_update_failed");
+                        if deferred {
+                            let _ = modal
+                                .edit_response(
+                                    &ctx.http,
+                                    EditInteractionResponse::new().content(reply),
+                                )
+                                .await;
+                        } else {
+                            ui_ix::reply_modal_ephemeral(ctx, modal, reply).await;
+                        }
                     }
-                };
-
-                let _ = modal
-                    .edit_response(&ctx.http, EditInteractionResponse::new().content(reply))
-                    .await;
+                }
             }
 
             _ => {}

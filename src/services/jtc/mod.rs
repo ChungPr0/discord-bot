@@ -3,12 +3,13 @@ mod lifecycle;
 mod panel;
 mod permissions;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dashmap::{DashMap, DashSet};
-use serenity::all::{ChannelId, Context, GuildId, MessageId, UserId};
-use tokio::sync::Mutex as AsyncMutex;
+use serenity::all::{ChannelId, Context, GuildId, MessageId, PermissionOverwrite, UserId};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tracing::{error, info};
 
 use crate::domain::SavedRoleOverwrite;
@@ -16,6 +17,11 @@ use crate::infra::{Database, SettingsStore, TempChannelRecord, telemetry};
 
 const RENAME_WINDOW: Duration = Duration::from_secs(600);
 const RENAME_MAX_PER_WINDOW: usize = 2;
+
+enum RoomDbOp {
+    Upsert(TempChannelRecord),
+    Delete(u64),
+}
 
 #[derive(Debug, Clone)]
 pub struct RoomState {
@@ -27,6 +33,7 @@ pub struct RoomState {
     pub user_limit: u32,
     pub created_at: i64,
     pub base_overwrites: Vec<SavedRoleOverwrite>,
+    pub cached_overwrites: Vec<PermissionOverwrite>,
 }
 
 pub(super) struct CreatingGuard {
@@ -43,11 +50,24 @@ impl Drop for CreatingGuard {
 pub struct JoinToCreateService {
     pub(super) settings: Arc<SettingsStore>,
     pub(super) db: Arc<Database>,
+    db_tx: Option<mpsc::UnboundedSender<RoomDbOp>>,
+    db_worker: Mutex<Option<JoinHandle<()>>>,
     pub(super) rooms: DashMap<ChannelId, RoomState>,
     pub(super) room_locks: DashMap<ChannelId, Arc<AsyncMutex<()>>>,
     pub(super) creating_users: Arc<DashSet<UserId>>,
     pub(super) rename_history: DashMap<ChannelId, Vec<Instant>>,
     pub(super) cleaned_guilds: DashSet<GuildId>,
+}
+
+impl Drop for JoinToCreateService {
+    fn drop(&mut self) {
+        self.db_tx.take();
+        if let Ok(mut guard) = self.db_worker.lock()
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
+        }
+    }
 }
 
 impl JoinToCreateService {
@@ -73,6 +93,7 @@ impl JoinToCreateService {
                             user_limit: 0,
                             created_at,
                             base_overwrites: rec.base_overwrites,
+                            cached_overwrites: Vec::new(),
                         },
                     );
                 }
@@ -83,9 +104,39 @@ impl JoinToCreateService {
             }
         }
 
+        let (db_tx, mut db_rx) = mpsc::unbounded_channel::<RoomDbOp>();
+        let db_worker = Arc::clone(&db);
+        let worker_handle = match std::thread::Builder::new()
+            .name("jtc-db-writer".to_string())
+            .spawn(move || {
+                while let Some(op) = db_rx.blocking_recv() {
+                    match op {
+                        RoomDbOp::Upsert(rec) => {
+                            let cid = rec.channel_id;
+                            if let Err(err) = db_worker.upsert_temp_channel(&rec) {
+                                error!("[JTC] Failed persisting room {cid}: {err:#}");
+                            }
+                        }
+                        RoomDbOp::Delete(cid) => {
+                            if let Err(err) = db_worker.delete_temp_channel(cid) {
+                                error!("[JTC] Failed removing room {cid} from SQLite: {err:#}");
+                            }
+                        }
+                    }
+                }
+            }) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                error!("[JTC] Failed spawning background SQLite writer thread: {err}");
+                None
+            }
+        };
+
         Self {
             settings,
             db,
+            db_tx: worker_handle.as_ref().map(|_| db_tx),
+            db_worker: Mutex::new(worker_handle),
             rooms,
             room_locks: DashMap::new(),
             creating_users: Arc::new(DashSet::new()),
@@ -195,8 +246,17 @@ impl JoinToCreateService {
             created_at: state.created_at,
             base_overwrites: state.base_overwrites.clone(),
         };
-        if let Err(err) = self.db.upsert_temp_channel(&rec) {
-            error!("[JTC] Failed persisting room {channel_id}: {err:#}");
+        if let Some(ref tx) = self.db_tx {
+            if let Err(err) = tx.send(RoomDbOp::Upsert(rec)) {
+                let RoomDbOp::Upsert(rec) = err.0 else {
+                    return;
+                };
+                if let Err(db_err) = self.db.upsert_temp_channel(&rec) {
+                    error!("[JTC] Failed persisting room {channel_id}: {db_err:#}");
+                }
+            }
+        } else if let Err(db_err) = self.db.upsert_temp_channel(&rec) {
+            error!("[JTC] Failed persisting room {channel_id}: {db_err:#}");
         }
     }
 
@@ -204,8 +264,67 @@ impl JoinToCreateService {
         self.rooms.remove(&channel_id);
         self.room_locks.remove(&channel_id);
         self.rename_history.remove(&channel_id);
-        if let Err(err) = self.db.delete_temp_channel(channel_id.get()) {
+        let queued = self
+            .db_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(RoomDbOp::Delete(channel_id.get())).is_ok());
+        if !queued && let Err(err) = self.db.delete_temp_channel(channel_id.get()) {
             error!("[JTC] Failed removing room {channel_id} from SQLite: {err:#}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn async_room_db_writer_preserves_fifo_order_and_flushes_on_drop() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir()
+            .join(format!("jtc_fifo_test_{nanos}.db"))
+            .to_string_lossy()
+            .to_string();
+
+        let db = Arc::new(Database::open(&path).unwrap());
+        let settings = Arc::new(SettingsStore::load(Arc::clone(&db)).unwrap());
+
+        {
+            let svc = JoinToCreateService::new(settings, Arc::clone(&db));
+            let ch_keep = ChannelId::new(1001);
+            let ch_drop = ChannelId::new(1002);
+
+            let base_state = RoomState {
+                guild_id: GuildId::new(999),
+                owner_id: UserId::new(42),
+                panel_message_id: Some(MessageId::new(77)),
+                is_locked: false,
+                is_hidden: false,
+                user_limit: 0,
+                created_at: 1_700_000_000,
+                base_overwrites: Vec::new(),
+                cached_overwrites: Vec::new(),
+            };
+
+            let mut locked_state = base_state.clone();
+            locked_state.is_locked = true;
+
+            svc.persist_room(ch_keep, &base_state);
+            svc.persist_room(ch_keep, &locked_state);
+            svc.persist_room(ch_drop, &base_state);
+            svc.forget_room(ch_drop);
+        } // Drop flushes all queued ops in strict FIFO order.
+
+        let rows = db.get_all_temp_channels().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].channel_id, 1001);
+        assert!(rows[0].is_locked);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 }

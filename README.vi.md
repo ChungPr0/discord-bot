@@ -3,7 +3,7 @@
 # Discord Bot
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v2.4.0-10B981?style=for-the-badge" alt="Version"/>
+  <img src="https://img.shields.io/badge/Version-v2.4.1-10B981?style=for-the-badge" alt="Version"/>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-Edition_2024-DEA584?style=for-the-badge&logo=rust&logoColor=black" alt="Rust"/></a>
   <a href="https://github.com/serenity-rs/serenity"><img src="https://img.shields.io/badge/Serenity-0.12-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Serenity"/></a>
   <a href="https://tokio.rs/"><img src="https://img.shields.io/badge/Tokio-1.44-000000?style=for-the-badge&logo=rust&logoColor=white" alt="Tokio"/></a>

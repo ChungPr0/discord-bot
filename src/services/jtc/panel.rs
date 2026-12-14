@@ -20,6 +20,25 @@ impl JoinToCreateService {
             .resolve_user_profile(ctx, guild_id, state.owner_id)
             .await;
 
+        self.build_panel_embed_with_profile(
+            ctx,
+            guild_id,
+            gs,
+            state,
+            &owner_name,
+            owner_avatar.as_deref(),
+        )
+    }
+
+    pub(super) fn build_panel_embed_with_profile(
+        &self,
+        ctx: &Context,
+        guild_id: GuildId,
+        gs: &GuildSettings,
+        state: &RoomState,
+        owner_name: &str,
+        owner_avatar: Option<&str>,
+    ) -> (String, CreateEmbed) {
         let server_name = ctx
             .cache
             .guild(guild_id)
@@ -68,7 +87,7 @@ impl JoinToCreateService {
 
         let vars = [
             ("owner", owner_mention.as_str()),
-            ("owner_name", owner_name.as_str()),
+            ("owner_name", owner_name),
             ("server", server_name.as_str()),
             ("lock_state", lock_state.as_str()),
             ("hide_state", hide_state.as_str()),
@@ -89,11 +108,11 @@ impl JoinToCreateService {
         let content = render::render_template(&tpl.content, &vars, &gs.emojis);
 
         let mut author = CreateEmbedAuthor::new(if title.trim().is_empty() {
-            owner_name.clone()
+            owner_name.to_string()
         } else {
             title
         });
-        if let Some(ref url) = owner_avatar {
+        if let Some(url) = owner_avatar {
             author = author.icon_url(url);
         }
 
@@ -209,6 +228,32 @@ impl JoinToCreateService {
         let _ = channel_id.edit_message(&ctx.http, panel_msg_id, edit).await;
     }
 
+    pub async fn refresh_panel_message_with_profile(
+        &self,
+        ctx: &Context,
+        guild_id: GuildId,
+        channel_id: ChannelId,
+        state: &RoomState,
+        owner_name: &str,
+        owner_avatar: Option<&str>,
+    ) {
+        let Some(panel_msg_id) = state.panel_message_id else {
+            return;
+        };
+        let gs = self.settings.get(guild_id);
+        let (_, embed) = self.build_panel_embed_with_profile(
+            ctx,
+            guild_id,
+            &gs,
+            state,
+            owner_name,
+            owner_avatar,
+        );
+        let components = Self::build_panel_components(&gs, state);
+        let edit = EditMessage::new().embed(embed).components(components);
+        let _ = channel_id.edit_message(&ctx.http, panel_msg_id, edit).await;
+    }
+
     pub async fn refresh_all_guild_panels(&self, ctx: &Context, guild_id: GuildId) {
         let active: Vec<(ChannelId, RoomState)> = self
             .rooms
@@ -222,18 +267,18 @@ impl JoinToCreateService {
         }
     }
 
-    pub(super) async fn resolve_user_profile(
+    pub(super) fn resolve_user_profile_cached(
         &self,
         ctx: &Context,
         guild_id: GuildId,
         user_id: UserId,
-    ) -> (String, Option<String>) {
+    ) -> Option<(String, Option<String>)> {
         if let Some(cached) = ctx.cache.guild(guild_id).and_then(|g| {
             g.members
                 .get(&user_id)
                 .map(|m| (m.display_name().to_string(), Some(m.face())))
         }) {
-            return cached;
+            return Some(cached);
         }
 
         if let Some(cached_user) = ctx.cache.user(user_id) {
@@ -241,7 +286,20 @@ impl JoinToCreateService {
                 .global_name
                 .clone()
                 .unwrap_or_else(|| cached_user.name.clone());
-            return (name, Some(cached_user.face()));
+            return Some((name, Some(cached_user.face())));
+        }
+
+        None
+    }
+
+    pub(super) async fn resolve_user_profile(
+        &self,
+        ctx: &Context,
+        guild_id: GuildId,
+        user_id: UserId,
+    ) -> (String, Option<String>) {
+        if let Some(cached) = self.resolve_user_profile_cached(ctx, guild_id, user_id) {
+            return cached;
         }
 
         match guild_id.member(&ctx.http, user_id).await {
