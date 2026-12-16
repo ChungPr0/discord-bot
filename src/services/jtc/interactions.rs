@@ -939,7 +939,11 @@ impl JoinToCreateService {
                     return;
                 }
 
-                let formatted = gs.format_room_name(trimmed);
+                let formatted = gs.format_room_name_for_rename(
+                    state.trigger_channel_id,
+                    trimmed,
+                    state.room_number,
+                );
                 let reply = match room_channel_id
                     .edit(&ctx.http, EditChannel::new().name(&formatted))
                     .await

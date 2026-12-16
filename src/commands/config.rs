@@ -85,24 +85,6 @@ pub fn definition() -> CreateCommand {
         )
         .description_localized("vi", i18n::vi("cmd.config.opt_roles"))
         .channel_types(vec![ChannelType::Text]),
-    )
-    .add_sub_option(
-        CreateCommandOption::new(
-            CommandOptionType::Channel,
-            "jtc_trigger",
-            i18n::en("cmd.config.opt_jtc_trigger"),
-        )
-        .description_localized("vi", i18n::vi("cmd.config.opt_jtc_trigger"))
-        .channel_types(vec![ChannelType::Voice]),
-    )
-    .add_sub_option(
-        CreateCommandOption::new(
-            CommandOptionType::Channel,
-            "jtc_category",
-            i18n::en("cmd.config.opt_jtc_category"),
-        )
-        .description_localized("vi", i18n::vi("cmd.config.opt_jtc_category"))
-        .channel_types(vec![ChannelType::Category]),
     );
 
     let room_name = CreateCommandOption::new(
@@ -169,8 +151,6 @@ pub fn definition() -> CreateCommand {
         .add_string_choice("Separate Farewell Channel", "farewell_channel")
         .add_string_choice("Separate Boost Channel", "boost_channel")
         .add_string_choice("Roles Channel", "roles_channel")
-        .add_string_choice("Join-to-Create Trigger Channel", "jtc_trigger")
-        .add_string_choice("Join-to-Create Category", "jtc_category")
         .required(true),
     );
 
@@ -243,11 +223,22 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
 
             let welcome_ch = fmt_ch(gs.welcome_channel_id);
             let roles_ch = fmt_ch(gs.roles_channel_id);
-            let trigger_ch = fmt_ch(gs.jtc_trigger_channel_id);
-            let category_ch = gs
-                .jtc_category_id
-                .map(|id| format!("<#{id}>"))
-                .unwrap_or_else(|| i18n::t(lang, "cmd.config.same_as_trigger").to_string());
+            let jtc_hubs_display = if gs.jtc_hubs.is_empty() {
+                not_set.to_string()
+            } else {
+                let preview: Vec<String> = gs
+                    .jtc_hubs
+                    .iter()
+                    .take(5)
+                    .map(|h| format!("<#{}>", h.trigger_channel_id))
+                    .collect();
+                let mut joined = preview.join(", ");
+                if gs.jtc_hubs.len() > 5 {
+                    joined.push_str(&format!(" (+{})", gs.jtc_hubs.len() - 5));
+                }
+                joined
+            };
+            let jtc_count_s = gs.jtc_hubs.len().to_string();
             let bindings_s = gs.role_bindings.len().to_string();
             let panels_s = gs.role_panels.len().to_string();
 
@@ -287,8 +278,8 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         lang,
                         "cmd.config.view_jtc_body",
                         &[
-                            ("trigger", &trigger_ch),
-                            ("category", &category_ch),
+                            ("count", &jtc_count_s),
+                            ("hubs", &jtc_hubs_display),
                             ("format", &gs.jtc_name_template),
                         ],
                     ),
@@ -414,20 +405,6 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                                 changes.push(format!(
                                     "• {}: <#{cid}>",
                                     i18n::t(lang, "cmd.config.channel_roles")
-                                ));
-                            }
-                            "jtc_trigger" => {
-                                gs.jtc_trigger_channel_id = Some(cid);
-                                changes.push(format!(
-                                    "• {}: <#{cid}>",
-                                    i18n::t(lang, "cmd.config.channel_jtc_trigger")
-                                ));
-                            }
-                            "jtc_category" => {
-                                gs.jtc_category_id = Some(cid);
-                                changes.push(format!(
-                                    "• {}: <#{cid}>",
-                                    i18n::t(lang, "cmd.config.channel_jtc_category")
                                 ));
                             }
                             _ => {}
@@ -569,8 +546,6 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 "farewell_channel" => gs.farewell_channel_id = None,
                 "boost_channel" => gs.boost_channel_id = None,
                 "roles_channel" => gs.roles_channel_id = None,
-                "jtc_trigger" => gs.jtc_trigger_channel_id = None,
-                "jtc_category" => gs.jtc_category_id = None,
                 _ => {}
             });
 

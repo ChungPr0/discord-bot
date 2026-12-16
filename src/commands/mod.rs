@@ -1,6 +1,7 @@
 pub mod config;
 pub mod emoji;
 pub mod general;
+pub mod jtc;
 pub mod roles;
 pub mod template;
 pub mod voice;
@@ -16,6 +17,7 @@ pub fn register_all() -> Vec<CreateCommand> {
     let mut cmds = general::definitions();
     cmds.push(voice::definition());
     cmds.push(config::definition());
+    cmds.push(jtc::definition());
     cmds.push(roles::definition());
     cmds.push(emoji::definition());
     cmds.push(template::definition());
@@ -35,6 +37,7 @@ pub async fn dispatch(ctx: &Context, command: &CommandInteraction, state: &AppSt
         "userinfo" => general::cmd_userinfo(ctx, command, state).await,
         "voice" => voice::execute(ctx, command, state).await,
         "config" => config::execute(ctx, command, state).await,
+        "jtc" => jtc::execute(ctx, command, state).await,
         "roles" => roles::execute(ctx, command, state).await,
         "emoji" => emoji::execute(ctx, command, state).await,
         "template" => template::execute(ctx, command, state).await,

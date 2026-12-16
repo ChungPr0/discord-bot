@@ -14,6 +14,8 @@ pub struct TempChannelRecord {
     pub channel_id: u64,
     pub guild_id: u64,
     pub owner_id: u64,
+    pub trigger_channel_id: Option<u64>,
+    pub room_number: u32,
     pub panel_message_id: Option<u64>,
     pub is_locked: bool,
     pub is_hidden: bool,
@@ -112,6 +114,14 @@ impl Database {
                 "base_overwrites_json",
                 "ALTER TABLE temporary_channels ADD COLUMN base_overwrites_json TEXT NOT NULL DEFAULT '[]'",
             ),
+            (
+                "trigger_channel_id",
+                "ALTER TABLE temporary_channels ADD COLUMN trigger_channel_id INTEGER",
+            ),
+            (
+                "room_number",
+                "ALTER TABLE temporary_channels ADD COLUMN room_number INTEGER NOT NULL DEFAULT 0",
+            ),
         ];
 
         for (col_name, alter_sql) in migrations {
@@ -186,11 +196,16 @@ impl Database {
         let conn = self.conn.lock().expect("Database mutex poisoned");
         conn.execute(
             "INSERT INTO temporary_channels (
-                channel_id, guild_id, owner_id, panel_message_id, is_locked, is_hidden, created_at, base_overwrites_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                channel_id, guild_id, owner_id, trigger_channel_id, room_number, panel_message_id, is_locked, is_hidden, created_at, base_overwrites_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(channel_id) DO UPDATE SET
                 guild_id = CASE WHEN excluded.guild_id > 0 THEN excluded.guild_id ELSE temporary_channels.guild_id END,
                 owner_id = excluded.owner_id,
+                trigger_channel_id = COALESCE(excluded.trigger_channel_id, temporary_channels.trigger_channel_id),
+                room_number = CASE
+                    WHEN excluded.room_number > 0 THEN excluded.room_number
+                    ELSE temporary_channels.room_number
+                END,
                 panel_message_id = COALESCE(excluded.panel_message_id, temporary_channels.panel_message_id),
                 is_locked = excluded.is_locked,
                 is_hidden = excluded.is_hidden,
@@ -206,6 +221,8 @@ impl Database {
                 record.channel_id as i64,
                 record.guild_id as i64,
                 record.owner_id as i64,
+                record.trigger_channel_id.map(|id| id as i64),
+                record.room_number as i64,
                 record.panel_message_id.map(|id| id as i64),
                 i32::from(record.is_locked),
                 i32::from(record.is_hidden),
@@ -228,7 +245,7 @@ impl Database {
     pub fn get_all_temp_channels(&self) -> Result<Vec<TempChannelRecord>> {
         let conn = self.conn.lock().expect("Database mutex poisoned");
         let mut stmt = conn.prepare(
-            "SELECT channel_id, guild_id, owner_id, panel_message_id, is_locked, is_hidden, created_at, base_overwrites_json
+            "SELECT channel_id, guild_id, owner_id, trigger_channel_id, room_number, panel_message_id, is_locked, is_hidden, created_at, base_overwrites_json
              FROM temporary_channels",
         )?;
 
@@ -236,12 +253,14 @@ impl Database {
             let channel_id: i64 = row.get(0)?;
             let guild_id: i64 = row.get::<_, Option<i64>>(1)?.unwrap_or(0);
             let owner_id: i64 = row.get(2)?;
-            let panel_message_id: Option<i64> = row.get(3)?;
-            let is_locked: i32 = row.get::<_, Option<i32>>(4)?.unwrap_or(0);
-            let is_hidden: i32 = row.get::<_, Option<i32>>(5)?.unwrap_or(0);
-            let created_at: i64 = row.get::<_, Option<i64>>(6)?.unwrap_or(0);
+            let trigger_channel_id: Option<i64> = row.get(3)?;
+            let room_number: i64 = row.get::<_, Option<i64>>(4)?.unwrap_or(0);
+            let panel_message_id: Option<i64> = row.get(5)?;
+            let is_locked: i32 = row.get::<_, Option<i32>>(6)?.unwrap_or(0);
+            let is_hidden: i32 = row.get::<_, Option<i32>>(7)?.unwrap_or(0);
+            let created_at: i64 = row.get::<_, Option<i64>>(8)?.unwrap_or(0);
             let base_json: String = row
-                .get::<_, Option<String>>(7)?
+                .get::<_, Option<String>>(9)?
                 .unwrap_or_else(|| "[]".to_string());
             let base_overwrites: Vec<SavedRoleOverwrite> =
                 serde_json::from_str(&base_json).unwrap_or_default();
@@ -250,6 +269,8 @@ impl Database {
                 channel_id: channel_id as u64,
                 guild_id: guild_id as u64,
                 owner_id: owner_id as u64,
+                trigger_channel_id: trigger_channel_id.map(|id| id as u64),
+                room_number: room_number.max(0) as u32,
                 panel_message_id: panel_message_id.map(|id| id as u64),
                 is_locked: is_locked != 0,
                 is_hidden: is_hidden != 0,
@@ -313,6 +334,8 @@ mod tests {
             channel_id: 123456789,
             guild_id: 555,
             owner_id: 987654321,
+            trigger_channel_id: Some(333),
+            room_number: 2,
             panel_message_id: Some(777),
             is_locked: true,
             is_hidden: false,
@@ -326,6 +349,8 @@ mod tests {
         .unwrap();
 
         let reloaded_ch = db.get_all_temp_channels().unwrap();
+        assert_eq!(reloaded_ch[0].trigger_channel_id, Some(333));
+        assert_eq!(reloaded_ch[0].room_number, 2);
         assert_eq!(reloaded_ch[0].base_overwrites.len(), 1);
         assert_eq!(reloaded_ch[0].base_overwrites[0].allow_bits, 1024);
 

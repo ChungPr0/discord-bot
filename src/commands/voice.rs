@@ -537,7 +537,11 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         return;
                     }
 
-                    let formatted = gs.format_room_name(raw_name);
+                    let formatted = gs.format_room_name_for_rename(
+                        room.trigger_channel_id,
+                        raw_name,
+                        room.room_number,
+                    );
                     let reply = match vc_id
                         .edit(&ctx.http, EditChannel::new().name(&formatted))
                         .await

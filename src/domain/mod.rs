@@ -5,7 +5,7 @@ pub mod roles;
 pub mod template;
 
 pub use emoji::{DEFAULT_EMOJI_ENTRIES, EmojiRegistry, normalize_emoji_key};
-pub use guild_settings::GuildSettings;
+pub use guild_settings::{GuildSettings, JtcHub, MAX_JTC_HUBS};
 pub use language::Language;
 pub use roles::{PanelMode, RoleBinding, RolePanelInfo, SavedRoleOverwrite};
 pub use template::{GuildTemplates, MessageTemplate};

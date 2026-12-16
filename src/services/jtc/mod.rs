@@ -3,6 +3,7 @@ mod lifecycle;
 mod panel;
 mod permissions;
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,6 +28,8 @@ enum RoomDbOp {
 pub struct RoomState {
     pub guild_id: GuildId,
     pub owner_id: UserId,
+    pub trigger_channel_id: Option<ChannelId>,
+    pub room_number: u32,
     pub panel_message_id: Option<MessageId>,
     pub is_locked: bool,
     pub is_hidden: bool,
@@ -87,6 +90,8 @@ impl JoinToCreateService {
                         RoomState {
                             guild_id: GuildId::new(rec.guild_id),
                             owner_id: UserId::new(rec.owner_id),
+                            trigger_channel_id: rec.trigger_channel_id.map(ChannelId::new),
+                            room_number: rec.room_number,
                             panel_message_id: rec.panel_message_id.map(MessageId::new),
                             is_locked: rec.is_locked,
                             is_hidden: rec.is_hidden,
@@ -165,6 +170,39 @@ impl JoinToCreateService {
             .count()
     }
 
+    pub fn active_room_count_for_hub(
+        &self,
+        guild_id: GuildId,
+        trigger_channel_id: ChannelId,
+    ) -> usize {
+        self.rooms
+            .iter()
+            .filter(|r| {
+                r.value().guild_id == guild_id
+                    && r.value().trigger_channel_id == Some(trigger_channel_id)
+            })
+            .count()
+    }
+
+    pub fn is_temp_room(&self, channel_id: ChannelId) -> bool {
+        self.rooms.contains_key(&channel_id)
+    }
+
+    pub(super) fn next_room_number(&self, guild_id: GuildId, trigger_channel_id: ChannelId) -> u32 {
+        let used: HashSet<u32> = self
+            .rooms
+            .iter()
+            .filter(|r| {
+                r.value().guild_id == guild_id
+                    && r.value().trigger_channel_id == Some(trigger_channel_id)
+                    && r.value().room_number > 0
+            })
+            .map(|r| r.value().room_number)
+            .collect();
+
+        (1..).find(|n| !used.contains(n)).unwrap_or(1)
+    }
+
     pub fn get_room(&self, channel_id: ChannelId) -> Option<RoomState> {
         self.rooms.get(&channel_id).map(|r| r.clone())
     }
@@ -240,6 +278,8 @@ impl JoinToCreateService {
             channel_id: channel_id.get(),
             guild_id: state.guild_id.get(),
             owner_id: state.owner_id.get(),
+            trigger_channel_id: state.trigger_channel_id.map(ChannelId::get),
+            room_number: state.room_number,
             panel_message_id: state.panel_message_id.map(MessageId::get),
             is_locked: state.is_locked,
             is_hidden: state.is_hidden,
@@ -301,6 +341,8 @@ mod tests {
             let base_state = RoomState {
                 guild_id: GuildId::new(999),
                 owner_id: UserId::new(42),
+                trigger_channel_id: Some(ChannelId::new(500)),
+                room_number: 1,
                 panel_message_id: Some(MessageId::new(77)),
                 is_locked: false,
                 is_hidden: false,
@@ -317,11 +359,36 @@ mod tests {
             svc.persist_room(ch_keep, &locked_state);
             svc.persist_room(ch_drop, &base_state);
             svc.forget_room(ch_drop);
+
+            // Verify next_room_number allocates smallest available integer per hub
+            let guild = GuildId::new(999);
+            let hub_a = ChannelId::new(500);
+            let hub_b = ChannelId::new(600);
+            assert_eq!(svc.next_room_number(guild, hub_a), 1);
+
+            svc.rooms.insert(
+                ChannelId::new(2001),
+                RoomState {
+                    room_number: 1,
+                    ..base_state.clone()
+                },
+            );
+            svc.rooms.insert(
+                ChannelId::new(2003),
+                RoomState {
+                    room_number: 3,
+                    ..base_state.clone()
+                },
+            );
+            assert_eq!(svc.next_room_number(guild, hub_a), 2);
+            assert_eq!(svc.next_room_number(guild, hub_b), 1);
         } // Drop flushes all queued ops in strict FIFO order.
 
         let rows = db.get_all_temp_channels().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].channel_id, 1001);
+        assert_eq!(rows[0].trigger_channel_id, Some(500));
+        assert_eq!(rows[0].room_number, 1);
         assert!(rows[0].is_locked);
 
         drop(db);

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use serenity::all::{
@@ -7,17 +8,93 @@ use serenity::all::{
 use tracing::{error, info, warn};
 
 use super::{CreatingGuard, JoinToCreateService, RoomState};
-use crate::domain::GuildSettings;
+use crate::domain::{GuildSettings, JtcHub};
 use crate::i18n;
 use crate::infra::telemetry;
 
 impl JoinToCreateService {
+    pub fn handle_channel_deleted(&self, guild_id: GuildId, channel_id: ChannelId) {
+        if self.rooms.contains_key(&channel_id) {
+            self.forget_room(channel_id);
+        }
+
+        let gs = self.settings.get(guild_id);
+        let affects_hub = gs
+            .jtc_hubs
+            .iter()
+            .any(|h| h.trigger_channel_id == channel_id.get() || h.category_id == Some(channel_id.get()));
+
+        if !affects_hub {
+            return;
+        }
+
+        match self.settings.update(guild_id, |s| {
+            s.remove_jtc_hub(channel_id);
+            for hub in &mut s.jtc_hubs {
+                if hub.category_id == Some(channel_id.get()) {
+                    hub.category_id = None;
+                }
+            }
+        }) {
+            Ok(_) => info!(
+                "[JTC] Auto-cleaned deleted channel {} from JTC hubs in guild {}",
+                channel_id, guild_id
+            ),
+            Err(err) => error!(
+                "[JTC] Failed cleaning deleted channel {} from guild {}: {err:#}",
+                channel_id, guild_id
+            ),
+        }
+    }
+
+    pub fn prune_missing_triggers(
+        &self,
+        guild_id: GuildId,
+        existing_channels: &HashSet<ChannelId>,
+    ) {
+        let gs = self.settings.get(guild_id);
+        let needs_prune = gs.jtc_hubs.iter().any(|h| {
+            !existing_channels.contains(&h.trigger_channel())
+                || h.category()
+                    .is_some_and(|cat| !existing_channels.contains(&cat))
+        });
+
+        if !needs_prune {
+            return;
+        }
+
+        let before = gs.jtc_hubs.len();
+        match self.settings.update(guild_id, |s| {
+            s.jtc_hubs
+                .retain(|h| existing_channels.contains(&h.trigger_channel()));
+            for hub in &mut s.jtc_hubs {
+                if let Some(cat) = hub.category()
+                    && !existing_channels.contains(&cat)
+                {
+                    hub.category_id = None;
+                }
+            }
+        }) {
+            Ok(updated) => {
+                let removed = before.saturating_sub(updated.jtc_hubs.len());
+                info!(
+                    "[JTC Cleanup] Guild {}: pruned {} stale JTC trigger(s) and refreshed missing categories",
+                    guild_id, removed
+                );
+            }
+            Err(err) => error!(
+                "[JTC Cleanup] Guild {}: failed pruning stale JTC hubs: {err:#}",
+                guild_id
+            ),
+        }
+    }
+
     pub async fn cleanup_guild_channels(&self, ctx: &Context, guild_id: GuildId) {
         if !self.cleaned_guilds.insert(guild_id) {
             return;
         }
 
-        let trigger_id = self.settings.get(guild_id).jtc_trigger_channel();
+        let gs = self.settings.get(guild_id);
         let candidates: Vec<ChannelId> = self
             .rooms
             .iter()
@@ -32,7 +109,7 @@ impl JoinToCreateService {
         let mut deleted_count = 0usize;
 
         for channel_id in candidates {
-            if Some(channel_id) == trigger_id {
+            if gs.is_jtc_trigger(channel_id) {
                 continue;
             }
 
@@ -127,8 +204,8 @@ impl JoinToCreateService {
 
         let trigger_join = {
             let gs = self.settings.get(guild_id);
-            if let Some(trigger_id) = gs.jtc_trigger_channel()
-                && new_channel == Some(trigger_id)
+            if let Some(ch_id) = new_channel
+                && let Some(hub) = gs.find_jtc_hub(ch_id).cloned()
             {
                 let is_bot = new.member.as_ref().map(|m| m.user.bot).unwrap_or(false);
                 if !is_bot {
@@ -140,7 +217,7 @@ impl JoinToCreateService {
                                 (format!("Member {}", new.user_id.get() % 10000), None)
                             }),
                     };
-                    Some((gs, trigger_id, display_name, avatar_url))
+                    Some((gs, hub, display_name, avatar_url))
                 } else {
                     None
                 }
@@ -150,14 +227,14 @@ impl JoinToCreateService {
         };
 
         match (left_temp_room, trigger_join) {
-            (Some(left_id), Some((gs, trigger_id, display_name, avatar_url))) => {
+            (Some(left_id), Some((gs, hub, display_name, avatar_url))) => {
                 tokio::join!(
                     self.handle_room_leave(ctx, guild_id, left_id, new.user_id),
                     self.create_room_for_member(
                         ctx,
                         guild_id,
                         &gs,
-                        trigger_id,
+                        &hub,
                         new.user_id,
                         &display_name,
                         avatar_url.as_deref(),
@@ -168,12 +245,12 @@ impl JoinToCreateService {
                 self.handle_room_leave(ctx, guild_id, left_id, new.user_id)
                     .await;
             }
-            (None, Some((gs, trigger_id, display_name, avatar_url))) => {
+            (None, Some((gs, hub, display_name, avatar_url))) => {
                 self.create_room_for_member(
                     ctx,
                     guild_id,
                     &gs,
-                    trigger_id,
+                    &hub,
                     new.user_id,
                     &display_name,
                     avatar_url.as_deref(),
@@ -190,7 +267,7 @@ impl JoinToCreateService {
         ctx: &Context,
         guild_id: GuildId,
         gs: &GuildSettings,
-        trigger_id: ChannelId,
+        hub: &JtcHub,
         user_id: UserId,
         display_name: &str,
         owner_avatar: Option<&str>,
@@ -203,6 +280,7 @@ impl JoinToCreateService {
             user_id,
         };
 
+        let trigger_id = hub.trigger_channel();
         let (trigger_parent, mut overwrites) = {
             let cached = ctx.cache.guild(guild_id).and_then(|g| {
                 g.channels
@@ -224,9 +302,9 @@ impl JoinToCreateService {
             }
         };
 
-        let parent_category = gs.jtc_category().or(trigger_parent);
+        let parent_category = hub.category().or(trigger_parent);
 
-        if let Some(custom_cat) = gs.jtc_category()
+        if let Some(custom_cat) = hub.category()
             && Some(custom_cat) != trigger_parent
             && let Some(cat_overwrites) = ctx.cache.guild(guild_id).and_then(|g| {
                 g.channels
@@ -239,16 +317,30 @@ impl JoinToCreateService {
 
         let base_overwrites = Self::snapshot_role_overwrites(ctx, guild_id, &overwrites);
 
+        if hub.default_locked || hub.default_hidden {
+            Self::apply_role_lock_hide_flags(
+                &mut overwrites,
+                &base_overwrites,
+                hub.default_locked,
+                hub.default_hidden,
+            );
+        }
+
         overwrites.retain(|ow| ow.kind != PermissionOverwriteType::Member(user_id));
         overwrites.push(Self::owner_permission_overwrite(user_id));
 
-        let room_name = gs.format_room_name(display_name);
+        let room_number = self.next_room_number(guild_id, trigger_id);
+        let room_name = gs.format_room_name_for_create(Some(trigger_id), display_name, room_number);
+        let user_limit = hub.default_user_limit.min(99);
 
         let mut builder = CreateChannel::new(&room_name)
             .kind(ChannelType::Voice)
             .permissions(overwrites);
         if let Some(cat_id) = parent_category {
             builder = builder.category(cat_id);
+        }
+        if user_limit > 0 {
+            builder = builder.user_limit(user_limit);
         }
 
         let new_channel = match guild_id.create_channel(&ctx.http, builder).await {
@@ -262,10 +354,12 @@ impl JoinToCreateService {
         let mut state = RoomState {
             guild_id,
             owner_id: user_id,
+            trigger_channel_id: Some(trigger_id),
+            room_number,
             panel_message_id: None,
-            is_locked: false,
-            is_hidden: false,
-            user_limit: 0,
+            is_locked: hub.default_locked,
+            is_hidden: hub.default_hidden,
+            user_limit,
             created_at: telemetry::now_unix(),
             base_overwrites,
             cached_overwrites: new_channel.permission_overwrites.clone(),

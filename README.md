@@ -49,10 +49,20 @@
 | :--- | :--- | :--- |
 | `/config view` | Manage Server | View all current server settings |
 | `/config language <lang> [reset_templates]` | Manage Server | Switch bot language between `en` and `vi` |
-| `/config channels` | Manage Server | Set `welcome`, `farewell`, `boost`, `roles`, `jtc_trigger`, `jtc_category` channels |
-| `/config room-name <format>` | Manage Server | Set new voice room name format with `{name}` |
+| `/config channels` | Manage Server | Set `welcome`, `farewell`, `boost`, `roles` channels |
+| `/config room-name <format>` | Manage Server | Set default voice room name format with `{name}` and/or `{number}` |
 | `/config toggle <feature> <enabled>` | Manage Server | Enable or disable `welcome`, `welcome_dm`, `farewell`, `boost` |
 | `/config clear <setting>` | Manage Server | Clear a saved channel setting |
+
+### Join-to-Create Hubs
+
+| Command | Permission | Description |
+| :--- | :--- | :--- |
+| `/jtc add [channel] [trigger_name] [category] [name_template] [limit] [locked] [hidden]` | Manage Server | Bind an existing voice channel or auto-create a new JTC hub with custom category, naming format (`{name}`, `{number}`), default user limit, and lock/hide state |
+| `/jtc edit <channel> [category] [clear_category] [name_template] [clear_name_template] [limit] [locked] [hidden]` | Manage Server | Update settings of an existing JTC hub or reset its category/format back to defaults |
+| `/jtc remove <channel> [delete_channel]` | Manage Server | Unregister a JTC hub (optionally delete the Discord voice channel as well) |
+| `/jtc list` | Manage Server | List all configured JTC hubs (up to 25 per server) and active room counts |
+| `/jtc clear` | Manage Server | Remove all JTC hub configurations in this server |
 
 ### Role Selection
 

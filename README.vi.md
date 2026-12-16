@@ -49,10 +49,20 @@
 | :--- | :--- | :--- |
 | `/config view` | Manage Server | Xem toàn bộ cấu hình hiện tại |
 | `/config language <lang> [reset_templates]` | Manage Server | Đổi ngôn ngữ bot giữa `en` và `vi` |
-| `/config channels` | Manage Server | Chọn kênh `welcome`, `farewell`, `boost`, `roles`, `jtc_trigger`, `jtc_category` |
-| `/config room-name <format>` | Manage Server | Đặt mẫu tên phòng voice mới bằng `{name}` |
+| `/config channels` | Manage Server | Chọn kênh `welcome`, `farewell`, `boost`, `roles` |
+| `/config room-name <format>` | Manage Server | Đặt mẫu tên phòng voice mặc định chung bằng `{name}` và/hoặc `{number}` |
 | `/config toggle <feature> <enabled>` | Manage Server | Bật hoặc tắt thông báo `welcome`, `welcome_dm`, `farewell`, `boost` |
 | `/config clear <setting>` | Manage Server | Xóa cấu hình một kênh đã lưu |
+
+### Quản lý kênh JTC (Join-to-Create)
+
+| Lệnh | Quyền hạn | Mô tả |
+| :--- | :--- | :--- |
+| `/jtc add [channel] [trigger_name] [category] [name_template] [limit] [locked] [hidden]` | Manage Server | Gắn kênh voice có sẵn hoặc để bot tự tạo kênh JTC mới với danh mục, mẫu tên (`{name}`, `{number}`), giới hạn người và trạng thái khóa/ẩn mặc định riêng |
+| `/jtc edit <channel> [category] [clear_category] [name_template] [clear_name_template] [limit] [locked] [hidden]` | Manage Server | Chỉnh sửa cấu hình của một JTC đã tồn tại hoặc đặt lại danh mục/mẫu tên về mặc định |
+| `/jtc remove <channel> [delete_channel]` | Manage Server | Gỡ cấu hình JTC (tùy chọn `delete_channel:true` để xóa luôn kênh voice trên Discord) |
+| `/jtc list` | Manage Server | Xem toàn bộ danh sách JTC đang hoạt động (tối đa 25/server) và số phòng tạm đang mở |
+| `/jtc clear` | Manage Server | Gỡ toàn bộ cấu hình JTC trong server |
 
 ### Tự chọn Role
 

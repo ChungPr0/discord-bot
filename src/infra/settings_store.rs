@@ -19,6 +19,13 @@ impl SettingsStore {
         let saved = db.load_all_guild_settings()?;
         for mut item in saved {
             item.emojis.ensure_defaults();
+            if item.migrate_legacy_jtc() {
+                db.save_guild_settings(&item)?;
+                info!(
+                    "Migrated legacy JTC configuration to jtc_hubs for guild {}",
+                    item.guild_id
+                );
+            }
             cache.insert(GuildId::new(item.guild_id), item);
         }
 

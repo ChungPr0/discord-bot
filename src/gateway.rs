@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dashmap::DashSet;
 use serenity::all::{
-    ActivityData, Context, EventHandler, Guild, GuildId, GuildMemberUpdateEvent, Interaction,
-    InviteCreateEvent, InviteDeleteEvent, Member, OnlineStatus, Reaction, Ready, User, VoiceState,
+    ActivityData, ChannelId, Context, EventHandler, Guild, GuildChannel, GuildId,
+    GuildMemberUpdateEvent, Interaction, InviteCreateEvent, InviteDeleteEvent, Member, Message,
+    OnlineStatus, Reaction, Ready, User, VoiceState,
 };
 use serenity::async_trait;
 use tracing::{error, info};
@@ -80,6 +82,11 @@ impl EventHandler for GatewayHandler {
             }
         };
 
+        let existing_channels: HashSet<ChannelId> = guild.channels.keys().copied().collect();
+        self.state
+            .jtc
+            .prune_missing_triggers(guild.id, &existing_channels);
+
         tokio::join!(
             register_fut,
             invites_fut,
@@ -143,6 +150,17 @@ impl EventHandler for GatewayHandler {
 
     async fn voice_state_update(&self, ctx: Context, old: Option<VoiceState>, new: VoiceState) {
         self.state.jtc.handle_voice_update(&ctx, old, new).await;
+    }
+
+    async fn channel_delete(
+        &self,
+        _ctx: Context,
+        channel: GuildChannel,
+        _messages: Option<Vec<Message>>,
+    ) {
+        self.state
+            .jtc
+            .handle_channel_deleted(channel.guild_id, channel.id);
     }
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {

@@ -119,6 +119,31 @@ impl JoinToCreateService {
         }
     }
 
+    pub(super) fn apply_role_lock_hide_flags(
+        overwrites: &mut Vec<PermissionOverwrite>,
+        saved_roles: &[SavedRoleOverwrite],
+        is_locked: bool,
+        is_hidden: bool,
+    ) {
+        for saved in saved_roles {
+            let mut allow = Permissions::from_bits_truncate(saved.allow_bits);
+            let mut deny = Permissions::from_bits_truncate(saved.deny_bits);
+
+            if is_locked {
+                allow.remove(Permissions::CONNECT);
+                deny.insert(Permissions::CONNECT);
+            }
+
+            if is_hidden {
+                allow.remove(Permissions::VIEW_CHANNEL);
+                deny.insert(Permissions::VIEW_CHANNEL);
+            }
+
+            let kind = PermissionOverwriteType::Role(RoleId::new(saved.role_id));
+            Self::upsert_overwrite(overwrites, PermissionOverwrite { allow, deny, kind });
+        }
+    }
+
     /// Applies owner + all tracked role overwrites in ONE atomic `PATCH /channels/{id}` call
     /// instead of N+1 sequential `PUT` requests.
     pub async fn apply_room_visibility_and_lock(
@@ -147,23 +172,7 @@ impl JoinToCreateService {
                 }]
             });
 
-        for saved in saved_roles {
-            let mut allow = Permissions::from_bits_truncate(saved.allow_bits);
-            let mut deny = Permissions::from_bits_truncate(saved.deny_bits);
-
-            if is_locked {
-                allow.remove(Permissions::CONNECT);
-                deny.insert(Permissions::CONNECT);
-            }
-
-            if is_hidden {
-                allow.remove(Permissions::VIEW_CHANNEL);
-                deny.insert(Permissions::VIEW_CHANNEL);
-            }
-
-            let kind = PermissionOverwriteType::Role(RoleId::new(saved.role_id));
-            Self::upsert_overwrite(&mut overwrites, PermissionOverwrite { allow, deny, kind });
-        }
+        Self::apply_role_lock_hide_flags(&mut overwrites, &saved_roles, is_locked, is_hidden);
 
         let updated = channel_id
             .edit(&ctx.http, EditChannel::new().permissions(overwrites))
