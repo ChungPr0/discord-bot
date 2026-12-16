@@ -1,4 +1,4 @@
-name: CI/CD Pipeline
+name: CI/CD Pipeline - Discord Bot
 
 on:
   push:
@@ -57,6 +57,7 @@ jobs:
       packages: write
     outputs:
       image_name: ${{ steps.meta.outputs.image_name }}
+      image_tag: ${{ github.sha }}
 
     steps:
       - name: Checkout source
@@ -94,10 +95,10 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ============================================================================
-  # Stage 3: Deploy Container via Tailscale SSH (Docker-only user)
+  # Stage 3: Deploy Container via Tailscale SSH (Docker-only user + Auto-Rollback)
   # ============================================================================
   deploy:
-    name: Deploy to Server
+    name: Deploy to Home Server
     needs: [build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -119,18 +120,19 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
           IMAGE_NAME: ${{ needs.build.outputs.image_name }}
+          IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
-          envs: GITHUB_TOKEN,GITHUB_ACTOR,IMAGE_NAME
+          envs: GITHUB_TOKEN,GITHUB_ACTOR,IMAGE_NAME,IMAGE_TAG
           script: |
             set -eu
 
             APP_DIR="/opt/discord-bot"
             CONTAINER_NAME="discord-bot"
-            IMAGE_REF="${IMAGE_NAME}:latest"
+            IMAGE_REF="${IMAGE_NAME}:${IMAGE_TAG}"
 
             DOCKER_CONFIG="$(mktemp -d)"
             export DOCKER_CONFIG
@@ -139,42 +141,82 @@ jobs:
             }
             trap cleanup EXIT
 
-            echo "==> [1/4] Authenticating with GHCR and pulling latest image..."
+            start_container() {
+              TARGET_IMAGE="$1"
+              docker run -d \
+                --name "$CONTAINER_NAME" \
+                --restart unless-stopped \
+                --memory 256m \
+                --memory-swap 512m \
+                --security-opt no-new-privileges:true \
+                --log-driver json-file \
+                --log-opt max-size=10m \
+                --log-opt max-file=3 \
+                -e TZ=Asia/Ho_Chi_Minh \
+                --mount "type=bind,source=${APP_DIR}/.env,target=/app/.env,readonly" \
+                -v "${APP_DIR}/data:/app/data" \
+                -v "${APP_DIR}/logs:/app/logs" \
+                "$TARGET_IMAGE" >/dev/null
+            }
+
+            wait_for_healthy_start() {
+              for attempt in 1 2 3; do
+                sleep 2
+                STATUS="$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME" 2>/dev/null || echo 'missing')"
+                RESTARTS="$(docker inspect -f '{{.RestartCount}}' "$CONTAINER_NAME" 2>/dev/null || echo '99')"
+                if [ "$STATUS" != "running" ] || [ "$RESTARTS" != "0" ]; then
+                  echo "ERROR: Container unstable on check ${attempt}/3 (status: ${STATUS}, restarts: ${RESTARTS})." >&2
+                  return 1
+                fi
+              done
+              echo "Container stability check PASSED."
+              return 0
+            }
+
+            echo "==> [1/5] Pre-flight checks..."
+            if [ ! -f "${APP_DIR}/.env" ]; then
+              echo "ERROR: Required config file '${APP_DIR}/.env' not found." >&2
+              exit 1
+            fi
+
+            echo "==> [2/5] Authenticating with GHCR and pulling ${IMAGE_REF}..."
             echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
             docker pull "$IMAGE_REF"
+            docker tag "$IMAGE_REF" "${IMAGE_NAME}:latest"
 
-            echo "==> [2/4] Stopping existing container (waiting for SQLite WAL checkpoint)..."
+            NEW_IMAGE="$(docker image inspect -f '{{.Id}}' "$IMAGE_REF")"
+            PREV_IMAGE="$(docker inspect -f '{{.Image}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+
+            echo "==> [3/5] Stopping existing container (waiting for SQLite WAL checkpoint)..."
             for old_name in "$CONTAINER_NAME" "discord-bot-container"; do
               docker stop -t 15 "$old_name" >/dev/null 2>&1 || true
               docker rm "$old_name" >/dev/null 2>&1 || true
             done
 
-            echo "==> [3/4] Starting container..."
-            docker run -d \
-              --name "$CONTAINER_NAME" \
-              --restart unless-stopped \
-              --memory 256m \
-              --memory-swap 512m \
-              --security-opt no-new-privileges:true \
-              --log-driver json-file \
-              --log-opt max-size=10m \
-              --log-opt max-file=3 \
-              -e TZ=Asia/Ho_Chi_Minh \
-              --mount "type=bind,source=${APP_DIR}/.env,target=/app/.env,readonly" \
-              -v "${APP_DIR}/data:/app/data" \
-              -v "${APP_DIR}/logs:/app/logs" \
-              "$IMAGE_REF"
+            echo "==> [4/5] Starting new container and verifying stability..."
+            start_container "$IMAGE_REF"
 
-            echo "==> [4/4] Pruning dangling images and verifying container health..."
-            docker image prune -f
-            sleep 3
-            docker ps --filter "name=^/${CONTAINER_NAME}$"
-            docker logs --tail 30 "$CONTAINER_NAME"
+            if ! wait_for_healthy_start; then
+              echo "=== Last 50 log lines of failed ${CONTAINER_NAME} ==="
+              docker logs --tail 50 "$CONTAINER_NAME" || true
+              docker stop -t 15 "$CONTAINER_NAME" >/dev/null 2>&1 || true
+              docker rm "$CONTAINER_NAME" >/dev/null 2>&1 || true
 
-            STATUS="$(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME")"
-            if [ "$STATUS" != "running" ]; then
-              echo "ERROR: Container failed to stay running (status: ${STATUS})." >&2
+              if [ -n "$PREV_IMAGE" ] && [ "$PREV_IMAGE" != "$NEW_IMAGE" ]; then
+                echo "==> [ROLLBACK] Restoring previous working image (${PREV_IMAGE})..."
+                start_container "$PREV_IMAGE"
+                if wait_for_healthy_start; then
+                  echo "==> [ROLLBACK] Previous version restored and running."
+                else
+                  echo "ERROR: Rollback container also failed stability check!" >&2
+                  docker logs --tail 40 "$CONTAINER_NAME" || true
+                fi
+              fi
               exit 1
             fi
 
+            echo "==> [5/5] Pruning old unused images..."
+            docker image prune -f
+            docker ps --filter "name=^/${CONTAINER_NAME}$"
+            docker logs --tail 30 "$CONTAINER_NAME"
             echo "==> Deployment completed successfully."
