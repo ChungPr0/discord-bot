@@ -190,7 +190,12 @@ impl GuildSettings {
         self.role_panels.iter().find(|p| p.message_id == message_id)
     }
 
-    fn format_with_template(tpl: &str, raw_name: &str, room_number: u32, is_rename: bool) -> String {
+    fn format_with_template(
+        tpl: &str,
+        raw_name: &str,
+        room_number: u32,
+        is_rename: bool,
+    ) -> String {
         let num_str = room_number.max(1).to_string();
         let trimmed_tpl = tpl.trim();
         let has_name = trimmed_tpl.contains("{name}");

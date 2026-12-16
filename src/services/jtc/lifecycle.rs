@@ -19,10 +19,9 @@ impl JoinToCreateService {
         }
 
         let gs = self.settings.get(guild_id);
-        let affects_hub = gs
-            .jtc_hubs
-            .iter()
-            .any(|h| h.trigger_channel_id == channel_id.get() || h.category_id == Some(channel_id.get()));
+        let affects_hub = gs.jtc_hubs.iter().any(|h| {
+            h.trigger_channel_id == channel_id.get() || h.category_id == Some(channel_id.get())
+        });
 
         if !affects_hub {
             return;

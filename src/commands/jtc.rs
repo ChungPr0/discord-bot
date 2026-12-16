@@ -210,7 +210,12 @@ pub fn definition() -> CreateCommand {
         .add_option(clear)
 }
 
-fn format_hub_summary(lang: Language, gs: &GuildSettings, hub: &JtcHub, active_rooms: Option<usize>) -> String {
+fn format_hub_summary(
+    lang: Language,
+    gs: &GuildSettings,
+    hub: &JtcHub,
+    active_rooms: Option<usize>,
+) -> String {
     let trigger = format!("<#{}>", hub.trigger_channel_id);
     let category = hub
         .category_id
@@ -422,7 +427,8 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
             }
 
             let category_opt = ui_ix::extract_channel_opt(sub_opts, "category");
-            let clear_category = ui_ix::extract_bool_opt(sub_opts, "clear_category").unwrap_or(false);
+            let clear_category =
+                ui_ix::extract_bool_opt(sub_opts, "clear_category").unwrap_or(false);
             let name_template_opt = ui_ix::extract_str_opt(sub_opts, "name_template")
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -532,7 +538,9 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                                 &[("channel_id", &ch_s)],
                             ),
                             Err(err) => {
-                                warn!("[/jtc remove] Could not delete voice channel {channel_id}: {err}");
+                                warn!(
+                                    "[/jtc remove] Could not delete voice channel {channel_id}: {err}"
+                                );
                                 i18n::tf(
                                     lang,
                                     "cmd.jtc.removed_delete_failed",
