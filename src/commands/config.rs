@@ -3,7 +3,7 @@ use serenity::all::{
     CreateCommandOption, CreateEmbed, CreateInteractionResponseMessage, Permissions, ResolvedValue,
 };
 
-use crate::domain::Language;
+use crate::domain::{DEFAULT_JTC_NAME_TEMPLATE, Language};
 use crate::i18n;
 use crate::services::roles as roles_svc;
 use crate::state::AppState;
@@ -151,6 +151,7 @@ pub fn definition() -> CreateCommand {
         .add_string_choice("Separate Farewell Channel", "farewell_channel")
         .add_string_choice("Separate Boost Channel", "boost_channel")
         .add_string_choice("Roles Channel", "roles_channel")
+        .add_string_choice("Default Room Naming Format", "room_name")
         .required(true),
     );
 
@@ -546,13 +547,22 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 "farewell_channel" => gs.farewell_channel_id = None,
                 "boost_channel" => gs.boost_channel_id = None,
                 "roles_channel" => gs.roles_channel_id = None,
+                "room_name" => gs.jtc_name_template = DEFAULT_JTC_NAME_TEMPLATE.to_string(),
                 _ => {}
             });
 
             match res {
                 Ok(_) => {
-                    ui_ix::reply_cmd_ephemeral(ctx, command, i18n::t(lang, "cmd.config.cleared"))
-                        .await;
+                    let msg = if target == "room_name" {
+                        i18n::tf(
+                            lang,
+                            "cmd.config.room_name_reset",
+                            &[("format", DEFAULT_JTC_NAME_TEMPLATE)],
+                        )
+                    } else {
+                        i18n::t(lang, "cmd.config.cleared").to_string()
+                    };
+                    ui_ix::reply_cmd_ephemeral(ctx, command, &msg).await;
                 }
                 Err(err) => {
                     let err_s = err.to_string();

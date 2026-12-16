@@ -4,6 +4,7 @@ use serenity::all::{ChannelId, GuildId};
 use super::{EmojiRegistry, GuildTemplates, Language, RoleBinding, RolePanelInfo};
 
 pub const MAX_JTC_HUBS: usize = 25;
+pub const DEFAULT_JTC_NAME_TEMPLATE: &str = "┗ {name}";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -70,7 +71,7 @@ impl Default for GuildSettings {
             roles_channel_id: None,
             jtc_trigger_channel_id: None,
             jtc_category_id: None,
-            jtc_name_template: "┗ {name}".to_string(),
+            jtc_name_template: DEFAULT_JTC_NAME_TEMPLATE.to_string(),
             jtc_hubs: Vec::new(),
             welcome_enabled: true,
             welcome_dm_enabled: false,
@@ -173,7 +174,7 @@ impl GuildSettings {
             return tpl.as_str();
         }
         if self.jtc_name_template.trim().is_empty() {
-            "┗ {name}"
+            DEFAULT_JTC_NAME_TEMPLATE
         } else {
             self.jtc_name_template.as_str()
         }
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn formats_room_name_without_duplicate_prefix() {
         let gs = GuildSettings {
-            jtc_name_template: "┗ {name}".to_string(),
+            jtc_name_template: DEFAULT_JTC_NAME_TEMPLATE.to_string(),
             ..Default::default()
         };
         assert_eq!(gs.format_room_name("Chill"), "┗ Chill");
@@ -289,7 +290,7 @@ mod tests {
         let tid_default = ChannelId::new(300);
 
         let gs = GuildSettings {
-            jtc_name_template: "┗ {name}".to_string(),
+            jtc_name_template: DEFAULT_JTC_NAME_TEMPLATE.to_string(),
             jtc_hubs: vec![
                 JtcHub {
                     trigger_channel_id: tid_duo.get(),

@@ -52,7 +52,7 @@
 | `/config channels` | Manage Server | Set `welcome`, `farewell`, `boost`, `roles` channels |
 | `/config room-name <format>` | Manage Server | Set default voice room name format with `{name}` and/or `{number}` |
 | `/config toggle <feature> <enabled>` | Manage Server | Enable or disable `welcome`, `welcome_dm`, `farewell`, `boost` |
-| `/config clear <setting>` | Manage Server | Clear a saved channel setting |
+| `/config clear <setting>` | Manage Server | Clear a saved channel setting or reset the default room naming format (`room_name`) |
 
 ### Join-to-Create Hubs
 

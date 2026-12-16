@@ -52,7 +52,7 @@
 | `/config channels` | Manage Server | Chọn kênh `welcome`, `farewell`, `boost`, `roles` |
 | `/config room-name <format>` | Manage Server | Đặt mẫu tên phòng voice mặc định chung bằng `{name}` và/hoặc `{number}` |
 | `/config toggle <feature> <enabled>` | Manage Server | Bật hoặc tắt thông báo `welcome`, `welcome_dm`, `farewell`, `boost` |
-| `/config clear <setting>` | Manage Server | Xóa cấu hình một kênh đã lưu |
+| `/config clear <setting>` | Manage Server | Xóa cấu hình kênh đã lưu hoặc đặt lại mẫu tên phòng mặc định (`room_name`) |
 
 ### Quản lý kênh JTC (Join-to-Create)
 
