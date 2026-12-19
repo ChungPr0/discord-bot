@@ -1,18 +1,20 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use dashmap::DashSet;
+use dashmap::{DashMap, DashSet};
 use serenity::all::{
-    ActivityData, ChannelId, Context, EventHandler, Guild, GuildChannel, GuildId,
-    GuildMemberUpdateEvent, Interaction, InviteCreateEvent, InviteDeleteEvent, Member, Message,
-    OnlineStatus, Reaction, Ready, User, VoiceState,
+    ChannelId, Context, EventHandler, Guild, GuildChannel, GuildId, GuildMemberUpdateEvent,
+    Interaction, InviteCreateEvent, InviteDeleteEvent, Member, Message, Reaction, Ready, ShardId,
+    User, VoiceState,
 };
 use serenity::async_trait;
+use tokio::task::JoinHandle;
 use tracing::{error, info};
 
 use crate::commands;
 use crate::infra::telemetry;
 use crate::services::{
+    presence,
     roles::{self, ROLES_BUTTON_PREFIX},
     welcome,
 };
@@ -21,6 +23,7 @@ use crate::state::AppState;
 pub struct GatewayHandler {
     state: Arc<AppState>,
     synced_guilds: DashSet<GuildId>,
+    presence_tasks: DashMap<ShardId, JoinHandle<()>>,
 }
 
 impl GatewayHandler {
@@ -28,6 +31,15 @@ impl GatewayHandler {
         Self {
             state,
             synced_guilds: DashSet::new(),
+            presence_tasks: DashMap::new(),
+        }
+    }
+}
+
+impl Drop for GatewayHandler {
+    fn drop(&mut self) {
+        for entry in self.presence_tasks.iter() {
+            entry.value().abort();
         }
     }
 }
@@ -35,10 +47,10 @@ impl GatewayHandler {
 #[async_trait]
 impl EventHandler for GatewayHandler {
     async fn ready(&self, ctx: Context, ready: Ready) {
-        ctx.set_presence(
-            Some(ActivityData::watching("community & voice")),
-            OnlineStatus::Online,
-        );
+        let handle = presence::spawn_presence_rotator(ctx.clone(), Arc::clone(&self.state));
+        if let Some(previous) = self.presence_tasks.insert(ctx.shard_id, handle) {
+            previous.abort();
+        }
 
         let ram_info = telemetry::process_memory_mb()
             .map(|mb| format!("{mb:.2} MB"))
