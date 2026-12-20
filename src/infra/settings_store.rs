@@ -41,6 +41,22 @@ impl SettingsStore {
             store.db.save_metadata("tpl_migrated_v24", Some("1"))?;
         }
 
+        if store.db.get_metadata("tpl_jtc_v25")?.is_none() {
+            const LEGACY_JTC_EN: &str = "> **Owner:** {owner} · **Limit:** {limit_state}\n> **Access:** {lock_state} · **Visibility:** {hide_state}\n> **Created:** {created}";
+            const LEGACY_JTC_VI: &str = "> **Chủ phòng:** {owner} · **Giới hạn:** {limit_state}\n> **Trạng thái:** {lock_state} · **Hiển thị:** {hide_state}\n> **Tạo lúc:** {created}";
+
+            for mut entry in store.cache.iter_mut() {
+                let gs = entry.value_mut();
+                let desc = gs.templates.jtc_panel.description.trim();
+                if desc == LEGACY_JTC_EN || desc == LEGACY_JTC_VI {
+                    gs.templates.jtc_panel.description =
+                        GuildTemplates::default_jtc_panel(gs.language).description;
+                    store.db.save_guild_settings(gs)?;
+                }
+            }
+            store.db.save_metadata("tpl_jtc_v25", Some("1"))?;
+        }
+
         info!(
             "Loaded dynamic settings for {} guild(s) from SQLite",
             store.cache.len()

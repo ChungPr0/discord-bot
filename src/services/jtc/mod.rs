@@ -3,6 +3,8 @@ mod lifecycle;
 mod panel;
 mod permissions;
 
+pub use panel::{JtcPanelView, render_jtc_panel_v2};
+
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;

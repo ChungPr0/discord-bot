@@ -598,7 +598,7 @@ impl JoinToCreateService {
                 };
             }
 
-            let (_, embed) = self.build_panel_embed_with_profile(
+            let panel_v2 = self.build_panel_v2_with_profile(
                 ctx,
                 guild_id,
                 gs,
@@ -606,15 +606,11 @@ impl JoinToCreateService {
                 &owner_name,
                 owner_avatar.as_deref(),
             );
-            let components = Self::build_panel_components(gs, &target);
-            let ui_resp = CreateInteractionResponse::UpdateMessage(
-                CreateInteractionResponseMessage::new()
-                    .embed(embed)
-                    .components(components),
-            );
 
             if target.is_locked == latest.is_locked && target.is_hidden == latest.is_hidden {
-                let _ = interaction.create_response(&ctx.http, ui_resp).await;
+                let _ = panel_v2
+                    .respond_component_update(&ctx.http, interaction)
+                    .await;
                 return;
             }
 
@@ -627,7 +623,7 @@ impl JoinToCreateService {
                     target.is_hidden,
                     target.owner_id,
                 ),
-                interaction.create_response(&ctx.http, ui_resp),
+                panel_v2.respond_component_update(&ctx.http, interaction),
             );
 
             match perm_res {
@@ -655,7 +651,7 @@ impl JoinToCreateService {
                     error!("[JTC] Failed updating room state for {room_channel_id}: {err:#}");
                     let fail_msg = i18n::t(lang, fail_key);
                     if ui_res.is_ok() {
-                        let (_, old_embed) = self.build_panel_embed_with_profile(
+                        let old_panel = self.build_panel_v2_with_profile(
                             ctx,
                             guild_id,
                             gs,
@@ -663,14 +659,8 @@ impl JoinToCreateService {
                             &owner_name,
                             owner_avatar.as_deref(),
                         );
-                        let old_components = Self::build_panel_components(gs, &latest);
                         let _ = tokio::join!(
-                            interaction.edit_response(
-                                &ctx.http,
-                                EditInteractionResponse::new()
-                                    .embed(old_embed)
-                                    .components(old_components),
-                            ),
+                            old_panel.edit_component_response(&ctx.http, interaction),
                             interaction.create_followup(
                                 &ctx.http,
                                 CreateInteractionResponseFollowup::new()
@@ -728,7 +718,7 @@ impl JoinToCreateService {
                 self.rooms.insert(room_channel_id, latest.clone());
                 self.persist_room(room_channel_id, &latest);
 
-                let (_, embed) = self.build_panel_embed_with_profile(
+                let panel_v2 = self.build_panel_v2_with_profile(
                     ctx,
                     guild_id,
                     gs,
@@ -736,14 +726,8 @@ impl JoinToCreateService {
                     &owner_name,
                     owner_avatar.as_deref(),
                 );
-                let components = Self::build_panel_components(gs, &latest);
-                if let Err(err) = interaction
-                    .edit_response(
-                        &ctx.http,
-                        EditInteractionResponse::new()
-                            .embed(embed)
-                            .components(components),
-                    )
+                if let Err(err) = panel_v2
+                    .edit_component_response(&ctx.http, interaction)
                     .await
                 {
                     error!("[JTC] Failed updating panel message: {err}");

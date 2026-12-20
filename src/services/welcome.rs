@@ -1,6 +1,5 @@
 use serenity::all::{
-    Colour, Context, CreateActionRow, CreateButton, GuildId, GuildMemberUpdateEvent, Member,
-    PremiumTier, User,
+    Colour, Context, CreateButton, GuildId, GuildMemberUpdateEvent, Member, PremiumTier, User,
 };
 use tracing::{error, info, warn};
 
@@ -8,7 +7,7 @@ use crate::domain::GuildSettings;
 use crate::i18n;
 use crate::infra::{SettingsStore, telemetry};
 use crate::services::invites::{InviteTracker, ResolvedJoinInvite};
-use crate::ui::{RenderedCard, render};
+use crate::ui::{RenderedCard, V2Container, V2Message, render};
 
 pub struct MemberWelcomeData<'a> {
     pub guild_id: GuildId,
@@ -48,17 +47,20 @@ pub fn build_welcome_card(settings: &GuildSettings, data: &MemberWelcomeData<'_>
     ];
 
     let tpl = &settings.templates.welcome;
-    let embed = render::render_embed_from_template(
-        tpl,
-        &vars,
-        &settings.emojis,
-        Colour::new(0x10B981),
-        Some((data.display_name, data.avatar_url)),
-        Some(data.avatar_url),
-        data.server_name,
-    );
+    let color = render::parse_hex_color(&tpl.color_hex, Colour::new(0x10B981));
+    let top_content = render::render_template(&tpl.content, &vars, &settings.emojis);
+    let title = render::render_template(&tpl.title, &vars, &settings.emojis);
+    let description = render::render_template(&tpl.description, &vars, &settings.emojis);
 
-    let mut components = Vec::new();
+    let mut container = V2Container::new(color);
+    if !title.trim().is_empty() {
+        container.add_text(format!("### {}", title.trim()));
+        container.add_divider();
+    }
+    container.add_section_thumbnail(description, Some(data.avatar_url));
+    container.add_banner(tpl.image_url.as_deref());
+
+    let footer_line = render::footer_subtext(data.server_name);
     if let Some(rc_id) = settings.roles_channel_id {
         let jump_url = format!(
             "https://discord.com/channels/{}/{rc_id}",
@@ -74,14 +76,21 @@ pub fn build_welcome_card(settings: &GuildSettings, data: &MemberWelcomeData<'_>
             settings.emojis.get("verify"),
             label,
         );
-        components.push(CreateActionRow::Buttons(vec![btn]));
+        container.add_divider();
+        container.add_section_button(footer_line, btn);
+    } else {
+        container.add_text(footer_line);
     }
 
-    RenderedCard {
-        content: render::render_template(&tpl.content, &vars, &settings.emojis),
-        embed,
-        components,
-    }
+    let allowed_users = if top_content.contains(&user_mention) {
+        vec![data.user_id]
+    } else {
+        Vec::new()
+    };
+
+    let mut msg = V2Message::with_container(container).allow_only_users(allowed_users);
+    msg.prepend_text_if_non_empty(top_content);
+    RenderedCard::v2(msg)
 }
 
 pub fn build_welcome_dm_card(
@@ -109,17 +118,20 @@ pub fn build_welcome_dm_card(
     ];
 
     let tpl = &settings.templates.welcome_dm;
-    let embed = render::render_embed_from_template(
-        tpl,
-        &vars,
-        &settings.emojis,
-        Colour::new(0x3B82F6),
-        None,
-        guild_icon,
-        server_name,
-    );
+    let color = render::parse_hex_color(&tpl.color_hex, Colour::new(0x3B82F6));
+    let top_content = render::render_template(&tpl.content, &vars, &settings.emojis);
+    let title = render::render_template(&tpl.title, &vars, &settings.emojis);
+    let description = render::render_template(&tpl.description, &vars, &settings.emojis);
 
-    let mut components = Vec::new();
+    let mut container = V2Container::new(color);
+    if !title.trim().is_empty() {
+        container.add_text(format!("### {}", title.trim()));
+        container.add_divider();
+    }
+    container.add_section_thumbnail(description, guild_icon);
+    container.add_banner(tpl.image_url.as_deref());
+
+    let footer_line = render::footer_subtext(server_name);
     if let Some(rc_id) = settings.roles_channel_id {
         let jump_url = format!("https://discord.com/channels/{}/{rc_id}", guild_id.get());
         let label = tpl
@@ -132,14 +144,15 @@ pub fn build_welcome_dm_card(
             settings.emojis.get("verify"),
             label,
         );
-        components.push(CreateActionRow::Buttons(vec![btn]));
+        container.add_divider();
+        container.add_section_button(footer_line, btn);
+    } else {
+        container.add_text(footer_line);
     }
 
-    RenderedCard {
-        content: render::render_template(&tpl.content, &vars, &settings.emojis),
-        embed,
-        components,
-    }
+    let mut msg = V2Message::with_container(container);
+    msg.prepend_text_if_non_empty(top_content);
+    RenderedCard::v2(msg)
 }
 
 pub fn build_farewell_card(
@@ -173,11 +186,11 @@ pub fn build_farewell_card(
         server_name,
     );
 
-    RenderedCard {
-        content: render::render_template(&tpl.content, &vars, &settings.emojis),
+    RenderedCard::classic(
+        render::render_template(&tpl.content, &vars, &settings.emojis),
         embed,
-        components: Vec::new(),
-    }
+        Vec::new(),
+    )
 }
 
 pub fn build_boost_card(
@@ -225,11 +238,11 @@ pub fn build_boost_card(
         server_name,
     );
 
-    RenderedCard {
-        content: render::render_template(&tpl.content, &vars, &settings.emojis),
+    RenderedCard::classic(
+        render::render_template(&tpl.content, &vars, &settings.emojis),
         embed,
-        components: Vec::new(),
-    }
+        Vec::new(),
+    )
 }
 
 fn template_uses_invite_vars(settings: &GuildSettings) -> bool {
@@ -281,10 +294,7 @@ pub async fn handle_member_join(
             user.id.get(),
             &display_name,
         );
-        match user
-            .direct_message(&ctx.http, dm_card.into_create_message())
-            .await
-        {
+        match dm_card.send_dm(&ctx.http, user).await {
             Ok(_) => info!("[Welcome] Sent onboarding DM to {}", user.name),
             Err(_) => warn!("[Welcome] Could not send DM to {}", user.name),
         }
@@ -322,10 +332,7 @@ pub async fn handle_member_join(
             },
         );
 
-        if let Err(err) = welcome_ch
-            .send_message(&ctx.http, card.into_create_message())
-            .await
-        {
+        if let Err(err) = card.send_to_channel(&ctx.http, welcome_ch).await {
             error!(
                 "[Welcome] Failed sending welcome card for {}: {err}",
                 user.name
@@ -372,10 +379,7 @@ pub async fn handle_member_remove(
         &avatar_url,
     );
 
-    if let Err(err) = farewell_ch
-        .send_message(&ctx.http, card.into_create_message())
-        .await
-    {
+    if let Err(err) = card.send_to_channel(&ctx.http, farewell_ch).await {
         error!(
             "[Farewell] Failed sending farewell card for {}: {err}",
             user.name
@@ -446,10 +450,7 @@ pub async fn handle_member_update(
         tier_num,
     );
 
-    if let Err(err) = boost_ch
-        .send_message(&ctx.http, card.into_create_message())
-        .await
-    {
+    if let Err(err) = card.send_to_channel(&ctx.http, boost_ch).await {
         error!("[Boost] Failed sending boost card for {display_name}: {err}");
     } else {
         info!("[Boost] Announced boost by {display_name}");

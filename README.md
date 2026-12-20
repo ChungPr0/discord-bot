@@ -89,6 +89,14 @@
 | :--- | :--- | :--- |
 | `/template edit <type>` | Manage Server | Open modal editor for text, hex color, and banner URL |
 | `/template button <type> <label>` | Manage Server | Update jump button label on welcome cards |
-| `/template preview <type>` | Manage Server | Preview a template live |
+| `/template preview <type>` | Manage Server | Preview a template live (including `jtc` voice room panel) |
 | `/template variables` | Manage Server | List dynamic placeholders and `{emoji_name}` tokens |
 | `/template reset <type>` | Manage Server | Reset one or all templates to defaults |
+
+---
+
+## Highlights (Components V2 UI)
+
+- **Silent JTC Control Panel:** Voice room panels and auto-transfer notices are sent with `@silent` (`SUPPRESS_NOTIFICATIONS`) and suppressed pings, displaying inline **Lock/Unlock** and **Hide/Show** buttons inside the `Container` card with the remaining 6 controls (`Rename`, `Limit`, `Permit` / `Kick`, `Transfer`, `Claim`) neatly grouped underneath.
+- **Inline Role Selection Panel (`/roles panel mode:buttons`):** Each role row features a side-by-side toggle button inside the `Container` (automatically falling back to bottom button rows above 10–11 roles to stay within Discord's 40-component limit, supporting up to 25 roles).
+- **Modern Cards:** `Welcome`, `Welcome DM`, and `/userinfo` use Components V2 `Container` layouts with rounded thumbnails and inline link buttons.

@@ -2,8 +2,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use serenity::all::{
-    ChannelId, ChannelType, Context, CreateChannel, CreateMessage, GuildId,
-    PermissionOverwriteType, UserId, VoiceState,
+    ChannelId, ChannelType, Context, CreateChannel, GuildId, PermissionOverwriteType, UserId,
+    VoiceState,
 };
 use tracing::{error, info, warn};
 
@@ -11,6 +11,7 @@ use super::{CreatingGuard, JoinToCreateService, RoomState};
 use crate::domain::{GuildSettings, JtcHub};
 use crate::i18n;
 use crate::infra::telemetry;
+use crate::ui::components_v2;
 
 impl JoinToCreateService {
     pub fn handle_channel_deleted(&self, guild_id: GuildId, channel_id: ChannelId) {
@@ -370,24 +371,12 @@ impl JoinToCreateService {
         self.rooms.insert(new_channel.id, state.clone());
         info!("[JTC] Created room '{}' for {}", room_name, display_name);
 
-        let (content, embed) = self.build_panel_embed_with_profile(
-            ctx,
-            guild_id,
-            gs,
-            &state,
-            display_name,
-            owner_avatar,
-        );
-        let components = Self::build_panel_components(gs, &state);
-
-        let mut msg_builder = CreateMessage::new().embed(embed).components(components);
-        if !content.trim().is_empty() {
-            msg_builder = msg_builder.content(content);
-        }
+        let panel_v2 =
+            self.build_panel_v2_with_profile(ctx, guild_id, gs, &state, display_name, owner_avatar);
 
         let (move_res, panel_res) = tokio::join!(
             guild_id.move_member(&ctx.http, user_id, new_channel.id),
-            new_channel.id.send_message(&ctx.http, msg_builder),
+            panel_v2.send(&ctx.http, new_channel.id),
         );
 
         if let Ok(panel_msg) = panel_res {
@@ -471,9 +460,7 @@ impl JoinToCreateService {
                     "services.jtc.auto_transfer",
                     &[("emoji", gs.emojis.get("transfer")), ("user_id", &uid_s)],
                 );
-                let _ = channel_id
-                    .send_message(&ctx.http, CreateMessage::new().content(msg))
-                    .await;
+                let _ = components_v2::send_silent_text(&ctx.http, channel_id, &msg, true).await;
             }
         };
 

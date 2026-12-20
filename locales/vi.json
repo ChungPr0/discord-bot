@@ -303,6 +303,8 @@
       "state_visible": "Hiển thị",
       "limit_unlimited": "Không giới hạn",
       "limit_max": "Tối đa {limit}",
+      "label_access": "Truy cập",
+      "label_visibility": "Hiển thị",
       "btn_lock": "Khóa",
       "btn_unlock": "Mở khóa",
       "btn_hide": "Ẩn",
@@ -376,7 +378,7 @@
     },
     "jtc": {
       "title": "Điều khiển phòng • {owner_name}",
-      "description": "> **Chủ phòng:** {owner} · **Giới hạn:** {limit_state}\n> **Trạng thái:** {lock_state} · **Hiển thị:** {hide_state}\n> **Tạo lúc:** {created}"
+      "description": "• **Chủ phòng:** {owner}\n• **Giới hạn:** {limit_state}\n• **Tạo lúc:** {created}"
     }
   }
 }

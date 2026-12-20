@@ -303,6 +303,8 @@
       "state_visible": "Visible",
       "limit_unlimited": "Unlimited",
       "limit_max": "{limit} max",
+      "label_access": "Access",
+      "label_visibility": "Visibility",
       "btn_lock": "Lock",
       "btn_unlock": "Unlock",
       "btn_hide": "Hide",
@@ -376,7 +378,7 @@
     },
     "jtc": {
       "title": "Room Controls • {owner_name}",
-      "description": "> **Owner:** {owner} · **Limit:** {limit_state}\n> **Access:** {lock_state} · **Visibility:** {hide_state}\n> **Created:** {created}"
+      "description": "• **Owner:** {owner}\n• **Limit:** {limit_state}\n• **Created:** {created}"
     }
   }
 }

@@ -1,41 +1,163 @@
 use serenity::all::{
-    Colour, CreateActionRow, CreateButton, CreateEmbed, CreateEmbedAuthor, CreateEmbedFooter,
-    CreateMessage, EmojiId, ReactionType,
+    ChannelId, Colour, CommandInteraction, Context, CreateActionRow, CreateButton, CreateEmbed,
+    CreateEmbedAuthor, CreateEmbedFooter, CreateInteractionResponseMessage, CreateMessage,
+    EditMessage, EmojiId, Http, Message, MessageId, ReactionType, User,
 };
+use tracing::error;
 
 use crate::domain::{EmojiRegistry, MessageTemplate, normalize_emoji_key};
 use crate::infra::telemetry;
+use crate::ui::components_v2::V2Message;
+use crate::ui::interaction as ui_ix;
 
 pub const COLOR_PRIMARY: Colour = Colour::new(0x3B82F6);
 pub const COLOR_VOICE: Colour = Colour::new(0x3B82F6);
 pub const COLOR_VOICE_LOCKED: Colour = Colour::new(0xF97316);
 
-pub struct RenderedCard {
-    pub content: String,
-    pub embed: CreateEmbed,
-    pub components: Vec<CreateActionRow>,
+pub enum RenderedCard {
+    Classic {
+        content: String,
+        embed: Box<CreateEmbed>,
+        components: Vec<CreateActionRow>,
+    },
+    V2(V2Message),
 }
 
 impl RenderedCard {
-    pub fn into_create_message(self) -> CreateMessage {
-        let mut msg = CreateMessage::new().embed(self.embed);
-        if !self.content.trim().is_empty() {
-            msg = msg.content(self.content);
+    pub fn classic(content: String, embed: CreateEmbed, components: Vec<CreateActionRow>) -> Self {
+        Self::Classic {
+            content,
+            embed: Box::new(embed),
+            components,
         }
-        if !self.components.is_empty() {
-            msg = msg.components(self.components);
+    }
+
+    pub fn v2(msg: V2Message) -> Self {
+        Self::V2(msg)
+    }
+
+    pub async fn send_to_channel(
+        self,
+        http: &Http,
+        channel_id: ChannelId,
+    ) -> serenity::Result<Message> {
+        match self {
+            Self::Classic {
+                content,
+                embed,
+                components,
+            } => {
+                let mut msg = CreateMessage::new().embed(*embed);
+                if !content.trim().is_empty() {
+                    msg = msg.content(content);
+                }
+                if !components.is_empty() {
+                    msg = msg.components(components);
+                }
+                channel_id.send_message(http, msg).await
+            }
+            Self::V2(v2) => v2.send(http, channel_id).await,
         }
-        msg
+    }
+
+    pub async fn send_dm(self, http: &Http, user: &User) -> serenity::Result<Message> {
+        match self {
+            Self::Classic {
+                content,
+                embed,
+                components,
+            } => {
+                let mut msg = CreateMessage::new().embed(*embed);
+                if !content.trim().is_empty() {
+                    msg = msg.content(content);
+                }
+                if !components.is_empty() {
+                    msg = msg.components(components);
+                }
+                user.direct_message(http, msg).await
+            }
+            Self::V2(v2) => v2.send_dm(http, user).await,
+        }
+    }
+
+    pub async fn edit_message(
+        self,
+        http: &Http,
+        channel_id: ChannelId,
+        message_id: MessageId,
+    ) -> serenity::Result<Message> {
+        match self {
+            Self::Classic {
+                content,
+                embed,
+                components,
+            } => {
+                let edit = EditMessage::new()
+                    .content(content)
+                    .embed(*embed)
+                    .components(components);
+                channel_id.edit_message(http, message_id, edit).await
+            }
+            Self::V2(v2) => v2.edit(http, channel_id, message_id).await,
+        }
+    }
+
+    pub async fn respond_command(
+        self,
+        ctx: &Context,
+        command: &CommandInteraction,
+        ephemeral: bool,
+    ) {
+        match self {
+            Self::Classic {
+                content,
+                embed,
+                components,
+            } => {
+                let mut resp = CreateInteractionResponseMessage::new()
+                    .embed(*embed)
+                    .ephemeral(ephemeral);
+                if !content.trim().is_empty() {
+                    resp = resp.content(content);
+                }
+                if !components.is_empty() {
+                    resp = resp.components(components);
+                }
+                ui_ix::send_cmd_response(ctx, command, resp).await;
+            }
+            Self::V2(v2) => {
+                if let Err(err) = v2.respond_command(&ctx.http, command, ephemeral).await {
+                    error!(
+                        "[Interaction] V2 command response failed for /{}: {err}",
+                        command.data.name
+                    );
+                    ui_ix::reply_cmd_ephemeral(
+                        ctx,
+                        command,
+                        &format!("Failed rendering response: {err}"),
+                    )
+                    .await;
+                }
+            }
+        }
     }
 }
 
-pub fn footer(server_name: &str) -> CreateEmbedFooter {
+pub fn footer_text(server_name: &str) -> String {
     let ts = telemetry::now_formatted();
     if server_name.is_empty() {
-        CreateEmbedFooter::new(ts)
+        ts
     } else {
-        CreateEmbedFooter::new(format!("{server_name} • {ts}"))
+        format!("{server_name} • {ts}")
     }
+}
+
+pub fn footer_subtext(server_name: &str) -> String {
+    format!("-# {}", footer_text(server_name))
+}
+
+pub fn footer(server_name: &str) -> CreateEmbedFooter {
+    CreateEmbedFooter::new(footer_text(server_name))
 }
 
 pub fn parse_hex_color(raw: &str, fallback: Colour) -> Colour {

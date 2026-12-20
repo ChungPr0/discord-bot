@@ -8,9 +8,14 @@ use tracing::error;
 
 use crate::domain::PanelMode;
 use crate::i18n;
-use crate::services::{invites::ResolvedJoinInvite, roles as roles_svc, welcome};
+use crate::infra::telemetry;
+use crate::services::{
+    invites::ResolvedJoinInvite,
+    jtc::{JtcPanelView, render_jtc_panel_v2},
+    roles as roles_svc, welcome,
+};
 use crate::state::AppState;
-use crate::ui::{COLOR_PRIMARY, interaction as ui_ix, render};
+use crate::ui::{COLOR_PRIMARY, RenderedCard, interaction as ui_ix, render};
 
 pub fn definition() -> CreateCommand {
     let edit = CreateCommandOption::new(
@@ -82,6 +87,7 @@ pub fn definition() -> CreateCommand {
         .add_string_choice("Farewell Message", "farewell")
         .add_string_choice("Server Boost Announcement", "boost")
         .add_string_choice("Roles Selection Panel", "roles")
+        .add_string_choice("Voice Room Control Panel", "jtc")
         .required(true),
     );
 
@@ -367,7 +373,7 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         .active_panel_message_id
                         .and_then(|mid| gs.find_panel(mid))
                         .map(|p| p.mode)
-                        .unwrap_or(PanelMode::Reactions);
+                        .unwrap_or(PanelMode::Buttons);
                     roles_svc::build_roles_card(
                         &gs,
                         &server_name,
@@ -377,20 +383,23 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                         &role_names,
                     )
                 }
+                "jtc" => RenderedCard::v2(render_jtc_panel_v2(
+                    &gs,
+                    &JtcPanelView {
+                        server_name: &server_name,
+                        owner_id: command.user.id,
+                        owner_name: &display_name,
+                        owner_avatar: Some(&avatar_url),
+                        is_locked: false,
+                        is_hidden: false,
+                        user_limit: 0,
+                        created_at: telemetry::now_unix(),
+                    },
+                )),
                 _ => return,
             };
 
-            let mut resp = CreateInteractionResponseMessage::new()
-                .embed(card.embed)
-                .ephemeral(true);
-            if !card.content.trim().is_empty() {
-                resp = resp.content(card.content);
-            }
-            if !card.components.is_empty() {
-                resp = resp.components(card.components);
-            }
-
-            ui_ix::send_cmd_response(ctx, command, resp).await;
+            card.respond_command(ctx, command, true).await;
         }
 
         ("variables", _) => {

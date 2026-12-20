@@ -89,6 +89,14 @@
 | :--- | :--- | :--- |
 | `/template edit <type>` | Manage Server | Mở form chỉnh nội dung, màu hex và ảnh banner |
 | `/template button <type> <label>` | Manage Server | Đổi chữ trên nút chuyển hướng của thẻ welcome |
-| `/template preview <type>` | Manage Server | Xem trước giao diện template |
+| `/template preview <type>` | Manage Server | Xem trước giao diện template (bao gồm cả bảng điều khiển phòng voice `jtc`) |
 | `/template variables` | Manage Server | Xem danh sách biến động và token `{emoji_name}` |
 | `/template reset <type>` | Manage Server | Khôi phục một hoặc toàn bộ template về mặc định |
+
+---
+
+## Điểm mới (Giao diện Components V2)
+
+- **Panel phòng Voice JTC im lặng (`@silent`):** Bảng điều khiển và thông báo tự động chuyển chủ phòng được gửi kèm cờ `SUPPRESS_NOTIFICATIONS` (không kêu chuông/nhảy chấm đỏ) và tắt ping. Hai nút bật/tắt **Khóa/Mở khóa** và **Ẩn/Hiện** đặt nằm ngang ngay bên cạnh trạng thái trong khung `Container`, 6 nút còn lại (`Đổi tên`, `Giới hạn`, `Cấp quyền` / `Đuổi`, `Chuyển chủ`, `Nhận phòng`) xếp gọn 2 hàng `3 + 3` bên dưới.
+- **Bảng chọn Role nút ngang (`/roles panel mode:buttons`):** Mỗi dòng role có nút bật/tắt nằm ngang ngay bên phải trong khung `Container` (tự động chuyển sang dàn hàng nút bên dưới khi vượt quá 10–11 role để luôn nằm trong giới hạn 40 components của Discord, hỗ trợ tối đa 25 role).
+- **Thẻ hiện đại:** `Welcome`, `Welcome DM` và `/userinfo` dùng khung `Container` với avatar bo góc bên phải và nút link nằm ngang ở dòng cuối.

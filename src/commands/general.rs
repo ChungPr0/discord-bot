@@ -1,16 +1,18 @@
 use std::time::Instant;
 
 use serenity::all::{
-    ChannelType, CommandInteraction, CommandOptionType, Context, CreateActionRow, CreateButton,
-    CreateCommand, CreateCommandOption, CreateEmbed, CreateEmbedAuthor, CreateInteractionResponse,
-    CreateInteractionResponseMessage, EditInteractionResponse, PremiumTier,
+    ChannelType, CommandInteraction, CommandOptionType, Context, CreateButton, CreateCommand,
+    CreateCommandOption, CreateEmbed, CreateInteractionResponse, CreateInteractionResponseMessage,
+    EditInteractionResponse, PremiumTier,
 };
 use tracing::error;
 
 use crate::i18n;
 use crate::infra::telemetry;
 use crate::state::AppState;
-use crate::ui::{COLOR_PRIMARY, interaction as ui_ix, render};
+use crate::ui::{
+    COLOR_PRIMARY, RenderedCard, V2Container, V2Message, interaction as ui_ix, render,
+};
 
 pub fn definitions() -> Vec<CreateCommand> {
     let help = CreateCommand::new("help")
@@ -374,39 +376,34 @@ pub async fn cmd_userinfo(ctx: &Context, command: &CommandInteraction, state: &A
         })
         .unwrap_or_else(|| i18n::t(lang, "common.unavailable").to_string());
 
-    let embed = CreateEmbed::new()
-        .author(CreateEmbedAuthor::new(&display_name).icon_url(&avatar_url))
-        .title(i18n::tf(
-            lang,
-            "cmd.userinfo.title",
-            &[("name", &display_name)],
-        ))
-        .color(COLOR_PRIMARY)
-        .thumbnail(&avatar_url)
-        .field(
-            i18n::t(lang, "cmd.userinfo.account"),
-            format!("`@{}` • <@{}>", target_user.name, target_user.id.get()),
-            true,
-        )
-        .field(i18n::t(lang, "cmd.userinfo.boost"), boost_text, true)
-        .field(i18n::t(lang, "cmd.userinfo.voice"), voice_text, false)
-        .field(
-            i18n::t(lang, "cmd.userinfo.created"),
-            format!("<t:{created_unix}:D>"),
-            true,
-        )
-        .field(i18n::t(lang, "cmd.userinfo.joined"), joined_text, true)
-        .field(i18n::t(lang, "cmd.userinfo.roles"), roles_text, false)
-        .footer(render::footer(&server_name));
+    let title = i18n::tf(lang, "cmd.userinfo.title", &[("name", &display_name)]);
+    let details = format!(
+        "• **{}:** `@{}` • <@{}>\n• **{}:** {}\n• **{}:** {}\n• **{}:** <t:{created_unix}:D>\n• **{}:** {}\n• **{}:** {}",
+        i18n::t(lang, "cmd.userinfo.account"),
+        target_user.name,
+        target_user.id.get(),
+        i18n::t(lang, "cmd.userinfo.boost"),
+        boost_text,
+        i18n::t(lang, "cmd.userinfo.voice"),
+        voice_text,
+        i18n::t(lang, "cmd.userinfo.created"),
+        i18n::t(lang, "cmd.userinfo.joined"),
+        joined_text,
+        i18n::t(lang, "cmd.userinfo.roles"),
+        roles_text,
+    );
 
     let btn = CreateButton::new_link(&avatar_url).label(i18n::t(lang, "cmd.userinfo.open_avatar"));
 
-    ui_ix::send_cmd_response(
-        ctx,
-        command,
-        CreateInteractionResponseMessage::new()
-            .embed(embed)
-            .components(vec![CreateActionRow::Buttons(vec![btn])]),
-    )
-    .await;
+    let mut container = V2Container::new(COLOR_PRIMARY);
+    container.add_text(format!("### {title}"));
+    container.add_divider();
+    container.add_section_thumbnail(details, Some(&avatar_url));
+    container.add_divider();
+    container.add_section_button(render::footer_subtext(&server_name), btn);
+
+    let msg = V2Message::with_container(container).suppress_mentions(true);
+    RenderedCard::v2(msg)
+        .respond_command(ctx, command, false)
+        .await;
 }

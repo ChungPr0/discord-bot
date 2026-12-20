@@ -210,10 +210,7 @@ pub async fn execute(ctx: &Context, command: &CommandInteraction, app: &AppState
                 &role_names,
             );
 
-            match target_channel
-                .send_message(&ctx.http, card.into_create_message())
-                .await
-            {
+            match card.send_to_channel(&ctx.http, target_channel).await {
                 Ok(sent_msg) => {
                     let msg_id_u64 = sent_msg.id.get();
                     let _ = app.settings.update(guild_id, |s| {
